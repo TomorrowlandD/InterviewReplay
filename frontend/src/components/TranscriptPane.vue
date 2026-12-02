@@ -5,7 +5,7 @@
       <div class="flex items-center gap-2">
         <h2 class="m-0 text-sm font-semibold text-slate-800">逐字稿</h2>
         <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500 tabular-nums">
-          {{ segments.length }} 句 · v{{ transcriptVersion }}
+          {{ activeSegments.length }} 句 · v{{ transcriptVersion }}
         </span>
       </div>
 
@@ -61,7 +61,7 @@
       </el-button>
     </div>
 
-    <!-- 编辑模式：说话人全局身份映射条 -->
+    <!-- 编辑模式：说话人全局身份映射条 + 已删除/已合并切换 -->
     <div
       v-if="editMode"
       class="border-b border-indigo-100 bg-indigo-50/60 px-4 py-3 space-y-2"
@@ -70,9 +70,16 @@
         <span class="text-xs font-semibold text-indigo-900">
           说话人全局身份映射
         </span>
-        <span class="text-[11px] text-indigo-700">
-          已修改 {{ dirtySeqCount }} 句 · 底层保留原始转写底稿
-        </span>
+        <div class="flex items-center gap-3 text-[11px] text-indigo-700">
+          <span>已修改 {{ dirtySeqCount }} 句 · 底层保留原始底稿</span>
+          <label
+            v-if="draftHiddenCount > 0"
+            class="inline-flex cursor-pointer items-center gap-1 font-medium text-indigo-800 select-none"
+          >
+            <input v-model="showHiddenInEdit" type="checkbox" class="cursor-pointer" />
+            <span>显示已删除/已合并 ({{ draftHiddenCount }})</span>
+          </label>
+        </div>
       </div>
       <div class="flex flex-wrap items-center gap-3">
         <div
@@ -107,18 +114,19 @@
 
     <!-- 逐字稿列表 -->
     <div ref="scrollContainerRef" class="flex-1 overflow-y-auto px-3 py-3 space-y-1.5">
-      <div v-if="segments.length === 0" class="py-16 text-center text-sm text-slate-400">
+      <div v-if="activeSegments.length === 0 && !editMode" class="py-16 text-center text-sm text-slate-400">
         暂无逐字稿内容，待转写完成后自动展示。
       </div>
 
-      <!-- 阅读回听模式（默认：只读锁定，点击即跳音频） -->
+      <!-- 阅读回听模式（默认：只展示 ACTIVE 句，只读锁定，点击即跳音频） -->
       <template v-else-if="!editMode">
         <div
-          v-for="seg in segments"
+          v-for="seg in activeSegments"
           :key="seg.seqId"
           :ref="(el) => setRowRef(seg.seqId, el as HTMLElement | null)"
           class="group cursor-pointer rounded-xl border px-3.5 py-2.5 transition"
           :class="getSegmentRowClass(seg)"
+          style="content-visibility: auto; contain-intrinsic-size: 74px"
           @click="$emit('seek', seg.startMs)"
         >
           <div class="mb-1 flex items-center justify-between gap-2 text-xs">
@@ -156,37 +164,100 @@
         </div>
       </template>
 
-      <!-- 编辑校对模式 -->
+      <!-- 编辑校对模式（轻量原生控件 + 显式合并/删除/恢复） -->
       <template v-else>
         <div
-          v-for="row in draftSegments"
+          v-for="row in visibleDraftSegments"
           :key="row.seqId"
-          class="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2"
+          class="rounded-xl border p-3 space-y-2"
+          :class="
+            row.status === 'ACTIVE'
+              ? 'border-slate-200 bg-slate-50/50'
+              : 'border-dashed border-slate-300 bg-slate-100/70 opacity-75'
+          "
+          style="content-visibility: auto; contain-intrinsic-size: 112px"
         >
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="font-mono text-xs text-slate-500 tabular-nums">
                 #{{ row.seqId }} · {{ formatMs(row.startMs) }}
               </span>
-              <el-select v-model="row.speakerId" size="small" class="!w-36" filterable allow-create>
-                <el-option
+              <select
+                v-if="row.status === 'ACTIVE'"
+                v-model="row.speakerId"
+                class="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-700 outline-none focus:border-indigo-500"
+              >
+                <option
                   v-for="spk in distinctSpeakerIds"
                   :key="spk"
-                  :label="`${spk} (${draftMapping[spk] || '未映射'})`"
                   :value="spk"
-                />
-              </el-select>
+                >
+                  {{ spk }} ({{ draftMapping[spk] || '未映射' }})
+                </option>
+              </select>
+              <span
+                v-else-if="row.status === 'MERGED'"
+                class="rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700"
+              >
+                已合并至 #{{ row.mergedIntoSeqId }}
+              </span>
+              <span
+                v-else
+                class="rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-medium text-rose-700"
+              >
+                已删除
+              </span>
             </div>
-            <el-button size="small" link type="primary" @click="$emit('seek', row.startMs)">
-              试听本句
-            </el-button>
+
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent px-1 text-xs font-medium text-indigo-600 hover:underline"
+                @click="$emit('seek', row.startMs)"
+              >
+                试听
+              </button>
+
+              <template v-if="row.status === 'ACTIVE'">
+                <button
+                  v-if="findPrevActiveRow(row.seqId)"
+                  type="button"
+                  class="cursor-pointer rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                  title="将本句内容合并到上一条有效句，并保留合并时间范围"
+                  @click="mergeIntoPrevious(row)"
+                >
+                  合并到上一句
+                </button>
+                <button
+                  type="button"
+                  class="cursor-pointer rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                  title="逻辑删除本句（保留原始底稿，可随时恢复）"
+                  @click="deleteRow(row)"
+                >
+                  删除本句
+                </button>
+              </template>
+
+              <button
+                v-else
+                type="button"
+                class="cursor-pointer rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                @click="restoreRow(row)"
+              >
+                恢复原句
+              </button>
+            </div>
           </div>
 
-          <el-input
+          <textarea
+            v-if="row.status === 'ACTIVE'"
             v-model="row.editedText"
-            type="textarea"
-            :autosize="{ minRows: 2, maxRows: 5 }"
+            rows="2"
+            class="w-full resize-y rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-sans text-sm leading-relaxed text-slate-800 outline-none focus:border-indigo-500"
           />
+          <p v-else class="m-0 text-xs text-slate-500 line-through whitespace-pre-wrap">
+            {{ row.rawText || row.editedText }}
+          </p>
         </div>
       </template>
     </div>
@@ -197,8 +268,23 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
-import type { TranscriptSegment, TranscriptSegmentUpdate, UpdateTranscriptPayload } from '@/types/interview'
+import type {
+  SegmentStatus,
+  TranscriptSegment,
+  TranscriptSegmentUpdate,
+  UpdateTranscriptPayload,
+} from '@/types/interview'
 import { formatMs, resolveSpeakerName } from '@/utils/format'
+
+interface DraftRow {
+  seqId: number
+  startMs: number
+  speakerId: string
+  rawText: string
+  editedText: string
+  status: SegmentStatus
+  mergedIntoSeqId: number | null
+}
 
 const props = defineProps<{
   segments: TranscriptSegment[]
@@ -224,13 +310,18 @@ const searchKeyword = ref('')
 const activeMatchIdx = ref(0)
 
 const editMode = ref(false)
+const showHiddenInEdit = ref(false)
 const draftMapping = reactive<Record<string, string>>({})
-const draftSegments = ref<Array<{ seqId: number; startMs: number; speakerId: string; editedText: string }>>([])
+const draftSegments = ref<DraftRow[]>([])
 
 function setRowRef(seqId: number, el: HTMLElement | null) {
   if (el) rowRefs.set(seqId, el)
   else rowRefs.delete(seqId)
 }
+
+const activeSegments = computed(() =>
+  props.segments.filter((s) => (s.status || 'ACTIVE') === 'ACTIVE')
+)
 
 const distinctSpeakerIds = computed(() => {
   const set = new Set<string>(Object.keys(props.speakerMapping || {}))
@@ -244,7 +335,7 @@ const distinctSpeakerIds = computed(() => {
 const searchMatches = computed(() => {
   const kw = searchKeyword.value.trim().toLowerCase()
   if (!kw) return []
-  return props.segments
+  return activeSegments.value
     .filter((s) => s.editedText.toLowerCase().includes(kw))
     .map((s) => s.seqId)
 })
@@ -324,8 +415,12 @@ function enterEditMode() {
     seqId: s.seqId,
     startMs: s.startMs,
     speakerId: s.speakerId,
+    rawText: s.rawText ?? s.editedText,
     editedText: s.editedText,
+    status: s.status || 'ACTIVE',
+    mergedIntoSeqId: s.mergedIntoSeqId ?? null,
   }))
+  showHiddenInEdit.value = false
   editMode.value = true
 }
 
@@ -333,12 +428,80 @@ function cancelEditMode() {
   editMode.value = false
 }
 
+const draftHiddenCount = computed(
+  () => draftSegments.value.filter((r) => r.status !== 'ACTIVE').length
+)
+
+const visibleDraftSegments = computed(() =>
+  showHiddenInEdit.value
+    ? draftSegments.value
+    : draftSegments.value.filter((r) => r.status === 'ACTIVE')
+)
+
+function findPrevActiveRow(seqId: number): DraftRow | null {
+  let prev: DraftRow | null = null
+  for (const r of draftSegments.value) {
+    if (r.seqId === seqId) return prev
+    if (r.status === 'ACTIVE') prev = r
+  }
+  return null
+}
+
+function mergeIntoPrevious(row: DraftRow) {
+  const target = findPrevActiveRow(row.seqId)
+  if (!target) return
+  const appendText = row.editedText.trim()
+  if (appendText) {
+    const base = target.editedText.trimEnd()
+    target.editedText = base ? `${base}${appendText}` : appendText
+  }
+  row.status = 'MERGED'
+  row.mergedIntoSeqId = target.seqId
+  // 保持单跳合并关系：把原本合并到 row 的子句改指到 target
+  for (const child of draftSegments.value) {
+    if (child.status === 'MERGED' && child.mergedIntoSeqId === row.seqId) {
+      child.mergedIntoSeqId = target.seqId
+    }
+  }
+}
+
+function deleteRow(row: DraftRow) {
+  row.status = 'DELETED'
+  row.mergedIntoSeqId = null
+}
+
+function restoreRow(row: DraftRow) {
+  row.status = 'ACTIVE'
+  row.mergedIntoSeqId = null
+  row.editedText = row.rawText
+}
+
+const segmentBySeqMap = computed(() => {
+  const map = new Map<number, TranscriptSegment>()
+  for (const seg of props.segments) {
+    map.set(seg.seqId, seg)
+  }
+  return map
+})
+
+function isRowDirty(row: DraftRow, orig: TranscriptSegment): boolean {
+  const origStatus = orig.status || 'ACTIVE'
+  const origMerged = orig.mergedIntoSeqId ?? null
+  return (
+    orig.speakerId !== row.speakerId ||
+    orig.editedText !== row.editedText ||
+    origStatus !== row.status ||
+    origMerged !== row.mergedIntoSeqId
+  )
+}
+
 const dirtySeqCount = computed(() => {
   if (!editMode.value) return 0
+  const map = segmentBySeqMap.value
   let count = 0
   for (const row of draftSegments.value) {
-    const orig = props.segments.find((s) => s.seqId === row.seqId)
-    if (orig && (orig.speakerId !== row.speakerId || orig.editedText !== row.editedText)) {
+    const orig = map.get(row.seqId)
+    if (orig && isRowDirty(row, orig)) {
       count++
     }
   }
@@ -351,15 +514,18 @@ function confirmSave() {
     if (v && v.trim()) cleanedMapping[k] = v.trim()
   }
 
+  const map = segmentBySeqMap.value
   const updates: TranscriptSegmentUpdate[] = []
   for (const row of draftSegments.value) {
-    const orig = props.segments.find((s) => s.seqId === row.seqId)
+    const orig = map.get(row.seqId)
     if (!orig) continue
-    if (orig.speakerId !== row.speakerId || orig.editedText !== row.editedText) {
+    if (isRowDirty(row, orig)) {
       updates.push({
         seqId: row.seqId,
         speakerId: row.speakerId,
         editedText: row.editedText,
+        status: row.status,
+        mergedIntoSeqId: row.mergedIntoSeqId,
       })
     }
   }

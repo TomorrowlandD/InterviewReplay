@@ -18,6 +18,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.EditSource;
+import com.interviewreplay.common.SegmentStatus;
 import com.interviewreplay.common.ErrorCode;
 import com.interviewreplay.common.GlobalExceptionHandler;
 import com.interviewreplay.common.MasteryStatus;
@@ -172,7 +173,9 @@ class T3ControllersSliceTest {
     void transcriptEndpointsReturnViewAndSavedResult() throws Exception {
         when(transcriptService.getTranscript(42L)).thenReturn(new TranscriptView(
                 Map.of("0", "面试官"), 1, null, false,
-                List.of(new SegmentView(1, 0L, 1200L, "0", "0", "请做一下自我介绍", EditSource.RAW))));
+                List.of(new SegmentView(
+                        1, 0L, 1200L, "0", "0", "请做一下自我介绍", "请做一下自我介绍",
+                        EditSource.RAW, SegmentStatus.ACTIVE, null))));
         mvc.perform(get("/api/v1/interviews/42/transcript"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.segments[0].seqId").value(1));

@@ -5,6 +5,7 @@ import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.MasteryStatus;
 import com.interviewreplay.common.QaSource;
+import com.interviewreplay.service.TranscriptService;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.TranscriptSegment;
@@ -73,15 +74,23 @@ public class StageTwoExecutor {
             }
 
             Map<Integer, TranscriptSegment> segmentBySeqId = new HashMap<>(segments.size());
+            Map<Integer, Long> effectiveEndMsBySeqId = TranscriptService.computeEffectiveEndMsMap(segments);
             List<TranscriptPromptLine> promptLines = new ArrayList<>(segments.size());
             for (TranscriptSegment seg : segments) {
+                if (!TranscriptService.isActive(seg)) {
+                    continue;
+                }
                 segmentBySeqId.put(seg.getSeqId(), seg);
                 promptLines.add(new TranscriptPromptLine(seg.getSeqId(), seg.getSpeakerId(), seg.getEditedText()));
+            }
+            if (promptLines.isEmpty()) {
+                throw new IllegalStateException("无有效逐字稿句子，无法提取结构化问答");
             }
 
             // Old QAs remain completely untouched and readable while LLM is running.
             QaExtractResult extractResult = llmClient.extractQaList(promptLines);
-            List<InterviewQa> validatedQas = validateAndBuildQas(interviewId, extractResult, segmentBySeqId);
+            List<InterviewQa> validatedQas = validateAndBuildQas(
+                    interviewId, extractResult, segmentBySeqId, effectiveEndMsBySeqId);
 
             int inputTranscriptVersion = job.getInputTranscriptVersion() != null
                     ? job.getInputTranscriptVersion()
@@ -112,7 +121,8 @@ public class StageTwoExecutor {
     private List<InterviewQa> validateAndBuildQas(
             Long interviewId,
             QaExtractResult result,
-            Map<Integer, TranscriptSegment> segmentBySeqId) {
+            Map<Integer, TranscriptSegment> segmentBySeqId,
+            Map<Integer, Long> effectiveEndMsBySeqId) {
         if (result == null) {
             throw new IllegalStateException("问答提取返回空结果");
         }
@@ -160,7 +170,7 @@ public class StageTwoExecutor {
             qa.setStartSeqId(item.startSeqId());
             qa.setEndSeqId(item.endSeqId());
             qa.setStartMs(startSeg.getStartMs());
-            qa.setEndMs(endSeg.getEndMs());
+            qa.setEndMs(effectiveEndMsBySeqId.getOrDefault(endSeg.getSeqId(), endSeg.getEndMs()));
             qa.setIsStarred(false);
             qa.setMasteryStatus(MasteryStatus.TODO);
             qa.setSource(QaSource.AI);

@@ -766,6 +766,14 @@ export const mockApi = {
           seg.editedText = u.editedText
           segChanged = true
         }
+        if (u.status !== undefined && u.status !== (seg.status || 'ACTIVE')) {
+          seg.status = u.status
+          seg.mergedIntoSeqId = u.status === 'MERGED' ? (u.mergedIntoSeqId ?? null) : null
+          segChanged = true
+        } else if (u.mergedIntoSeqId !== undefined && u.mergedIntoSeqId !== (seg.mergedIntoSeqId ?? null)) {
+          seg.mergedIntoSeqId = u.mergedIntoSeqId
+          segChanged = true
+        }
         if (segChanged) {
           seg.editSource = 'MANUAL'
           changed = true

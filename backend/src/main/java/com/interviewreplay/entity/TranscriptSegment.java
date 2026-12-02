@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.interviewreplay.common.EditSource;
+import com.interviewreplay.common.SegmentStatus;
 import java.time.LocalDateTime;
 import lombok.Getter;
 import lombok.Setter;
@@ -23,6 +24,8 @@ public class TranscriptSegment {
     private String rawText;
     private String editedText;
     private EditSource editSource;
+    private SegmentStatus status;
+    private Integer mergedIntoSeqId;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

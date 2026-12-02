@@ -4,6 +4,8 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
+import com.interviewreplay.common.SegmentStatus;
+import com.interviewreplay.service.TranscriptService;
 import com.interviewreplay.config.OssProperties;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
@@ -314,6 +316,7 @@ public class StageOneExecutor {
             entity.setRawText(text);
             entity.setEditedText(text);
             entity.setEditSource(EditSource.RAW);
+            entity.setStatus(SegmentStatus.ACTIVE);
             segments.add(entity);
         }
 
@@ -373,8 +376,14 @@ public class StageOneExecutor {
         Map<Integer, TranscriptSegment> segmentMap = new HashMap<>(segments.size());
         List<TranscriptPromptLine> promptLines = new ArrayList<>(segments.size());
         for (TranscriptSegment seg : segments) {
+            if (!TranscriptService.isActive(seg)) {
+                continue;
+            }
             segmentMap.put(seg.getSeqId(), seg);
             promptLines.add(new TranscriptPromptLine(seg.getSeqId(), seg.getSpeakerId(), seg.getEditedText()));
+        }
+        if (promptLines.isEmpty()) {
+            throw new IllegalStateException("无有效逐字稿句子，无法执行 AI 校对");
         }
 
         ProofreadResult proofreadResult = llmClient.proofreadTranscript(promptLines);

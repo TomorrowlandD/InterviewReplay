@@ -16,6 +16,8 @@ export type JobStatus = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELL
 
 export type EditSource = 'RAW' | 'AI' | 'MANUAL'
 
+export type SegmentStatus = 'ACTIVE' | 'DELETED' | 'MERGED'
+
 export type MasteryStatus = 'TODO' | 'ORGANIZED' | 'MASTERED'
 
 export type QaSource = 'AI' | 'MANUAL'
@@ -152,8 +154,11 @@ export interface TranscriptSegment {
   endMs: number
   rawSpeakerId: string
   speakerId: string
+  rawText?: string
   editedText: string
   editSource: EditSource
+  status?: SegmentStatus
+  mergedIntoSeqId?: number | null
 }
 
 export interface TranscriptResponse {
@@ -168,6 +173,8 @@ export interface TranscriptSegmentUpdate {
   seqId: number
   speakerId?: string
   editedText?: string
+  status?: SegmentStatus
+  mergedIntoSeqId?: number | null
 }
 
 export interface UpdateTranscriptPayload {

@@ -16,6 +16,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.ErrorCode;
+import com.interviewreplay.common.SegmentStatus;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.entity.dto.SaveTranscriptRequest;
@@ -147,6 +148,59 @@ class TranscriptServiceTest {
 
         assertThatThrownBy(() -> transcriptService.saveTranscript(
                 1L, new SaveTranscriptRequest(null, List.of(new SegmentUpdate(99, "1", "abc")))))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_ARGUMENT);
+    }
+
+    @Test
+    void saveTranscriptSupportsMergeAndEffectiveEndTimeComputation() {
+        InterviewRecord record = activeRecord(1L, 1, 1, Map.of("0", "面试官"));
+        TranscriptSegment seg1 = segment(10L, 1L, 1, "0", "前半句", EditSource.RAW);
+        seg1.setStartMs(0L);
+        seg1.setEndMs(5000L);
+        TranscriptSegment seg2 = segment(11L, 1L, 2, "0", "后半句", EditSource.RAW);
+        seg2.setStartMs(5000L);
+        seg2.setEndMs(10000L);
+
+        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+        when(transcriptSegmentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(seg1, seg2));
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
+
+        TranscriptSaved saved = transcriptService.saveTranscript(
+                1L,
+                new SaveTranscriptRequest(
+                        null,
+                        List.of(
+                                new SegmentUpdate(1, "0", "前半句后半句", SegmentStatus.ACTIVE, null),
+                                new SegmentUpdate(2, "0", "后半句", SegmentStatus.MERGED, 1))));
+
+        assertThat(saved.transcriptVersion()).isEqualTo(2);
+        assertThat(saved.transcriptStale()).isTrue();
+        assertThat(saved.updatedCount()).isEqualTo(2);
+
+        // Verify effective endMs for merged segments
+        seg1.setEditedText("前半句后半句");
+        seg2.setStatus(SegmentStatus.MERGED);
+        seg2.setMergedIntoSeqId(1);
+        TranscriptView view = transcriptService.getTranscript(1L);
+        assertThat(view.segments().get(0).endMs()).isEqualTo(10000L);
+        assertThat(view.segments().get(1).status()).isEqualTo(SegmentStatus.MERGED);
+        assertThat(view.segments().get(1).mergedIntoSeqId()).isEqualTo(1);
+    }
+
+    @Test
+    void saveTranscriptRejectsMergingIntoDeletedOrSelf() {
+        InterviewRecord record = activeRecord(1L, 1, 1, Map.of());
+        TranscriptSegment seg1 = segment(10L, 1L, 1, "0", "句1", EditSource.RAW);
+        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+        when(transcriptSegmentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(seg1));
+
+        assertThatThrownBy(() -> transcriptService.saveTranscript(
+                1L,
+                new SaveTranscriptRequest(
+                        null,
+                        List.of(new SegmentUpdate(1, "0", "句1", SegmentStatus.MERGED, 1)))))
                 .isInstanceOf(BusinessException.class)
                 .extracting(ex -> ((BusinessException) ex).getErrorCode())
                 .isEqualTo(ErrorCode.INVALID_ARGUMENT);

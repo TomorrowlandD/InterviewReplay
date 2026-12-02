@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.ErrorCode;
+import com.interviewreplay.common.SegmentStatus;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.entity.dto.SaveTranscriptRequest;
@@ -40,6 +41,34 @@ public class TranscriptService {
         this.transcriptSegmentMapper = transcriptSegmentMapper;
     }
 
+    public static boolean isActive(TranscriptSegment segment) {
+        return segment != null
+                && (segment.getStatus() == null || segment.getStatus() == SegmentStatus.ACTIVE);
+    }
+
+    /**
+     * Computes effective endMs for each segment by taking max(self.endMs, mergedChildren.endMs).
+     */
+    public static Map<Integer, Long> computeEffectiveEndMsMap(List<TranscriptSegment> segments) {
+        Map<Integer, Long> effectiveEndMs = new HashMap<>();
+        if (segments == null) {
+            return effectiveEndMs;
+        }
+        for (TranscriptSegment seg : segments) {
+            if (seg.getSeqId() != null && seg.getEndMs() != null) {
+                effectiveEndMs.put(seg.getSeqId(), seg.getEndMs());
+            }
+        }
+        for (TranscriptSegment seg : segments) {
+            if (seg.getStatus() == SegmentStatus.MERGED
+                    && seg.getMergedIntoSeqId() != null
+                    && seg.getEndMs() != null) {
+                effectiveEndMs.merge(seg.getMergedIntoSeqId(), seg.getEndMs(), Math::max);
+            }
+        }
+        return effectiveEndMs;
+    }
+
     public TranscriptView getTranscript(Long interviewId) {
         InterviewRecord record = interviewService.requireActiveInterview(interviewId);
         List<TranscriptSegment> segments = transcriptSegmentMapper.selectList(
@@ -47,10 +76,11 @@ public class TranscriptService {
                         .eq(TranscriptSegment::getInterviewId, interviewId)
                         .orderByAsc(TranscriptSegment::getSeqId));
 
+        Map<Integer, Long> effectiveEndMsMap = computeEffectiveEndMsMap(segments);
         int transcriptVersion = record.getTranscriptVersion() == null ? 0 : record.getTranscriptVersion();
         Integer qaSourceVersion = record.getQaSourceVersion();
         List<SegmentView> views = segments.stream()
-                .map(this::toSegmentView)
+                .map(seg -> toSegmentView(seg, effectiveEndMsMap))
                 .toList();
 
         return new TranscriptView(
@@ -117,25 +147,40 @@ public class TranscriptService {
                 .distinct()
                 .toList();
 
+        List<Integer> mergeTargets = updates.stream()
+                .map(SegmentUpdate::mergedIntoSeqId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+
+        List<Integer> allNeededSeqIds = java.util.stream.Stream.concat(seqIds.stream(), mergeTargets.stream())
+                .distinct()
+                .toList();
+
         List<TranscriptSegment> existingSegments = transcriptSegmentMapper.selectList(
                 Wrappers.<TranscriptSegment>lambdaQuery()
                         .eq(TranscriptSegment::getInterviewId, interviewId)
-                        .in(TranscriptSegment::getSeqId, seqIds));
+                        .in(TranscriptSegment::getSeqId, allNeededSeqIds));
 
         Map<Integer, TranscriptSegment> segmentMap = new HashMap<>();
         for (TranscriptSegment segment : existingSegments) {
             segmentMap.put(segment.getSeqId(), segment);
         }
-        if (segmentMap.size() != seqIds.size()) {
+        if (segmentMap.size() != allNeededSeqIds.size()) {
             throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
         }
 
         Map<Integer, PendingSegmentChange> mergedChanges = new LinkedHashMap<>();
         for (SegmentUpdate update : updates) {
             TranscriptSegment original = segmentMap.get(update.seqId());
+            SegmentStatus origStatus = original.getStatus() == null ? SegmentStatus.ACTIVE : original.getStatus();
             PendingSegmentChange current = mergedChanges.computeIfAbsent(
                     update.seqId(),
-                    k -> new PendingSegmentChange(original.getSpeakerId(), original.getEditedText()));
+                    k -> new PendingSegmentChange(
+                            original.getSpeakerId(),
+                            original.getEditedText(),
+                            origStatus,
+                            original.getMergedIntoSeqId()));
 
             if (update.speakerId() != null) {
                 String trimmedSpeaker = update.speakerId().trim();
@@ -147,14 +192,52 @@ public class TranscriptService {
             if (update.editedText() != null) {
                 current.editedText = update.editedText();
             }
+            if (update.status() != null) {
+                current.status = update.status();
+                if (update.status() == SegmentStatus.MERGED) {
+                    current.mergedIntoSeqId = update.mergedIntoSeqId();
+                } else {
+                    current.mergedIntoSeqId = null;
+                }
+            } else if (update.mergedIntoSeqId() != null) {
+                current.status = SegmentStatus.MERGED;
+                current.mergedIntoSeqId = update.mergedIntoSeqId();
+            }
+        }
+
+        // Validate merge targets after applying all status transitions in this batch.
+        for (Map.Entry<Integer, PendingSegmentChange> entry : mergedChanges.entrySet()) {
+            Integer seqId = entry.getKey();
+            PendingSegmentChange change = entry.getValue();
+            if (change.status == SegmentStatus.MERGED) {
+                Integer targetSeqId = change.mergedIntoSeqId;
+                if (targetSeqId == null || Objects.equals(targetSeqId, seqId)) {
+                    throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
+                }
+                PendingSegmentChange targetPending = mergedChanges.get(targetSeqId);
+                SegmentStatus targetFinalStatus;
+                if (targetPending != null) {
+                    targetFinalStatus = targetPending.status;
+                } else {
+                    TranscriptSegment targetSeg = segmentMap.get(targetSeqId);
+                    targetFinalStatus = targetSeg.getStatus() == null ? SegmentStatus.ACTIVE : targetSeg.getStatus();
+                }
+                if (targetFinalStatus != SegmentStatus.ACTIVE) {
+                    throw new BusinessException(ErrorCode.INVALID_ARGUMENT);
+                }
+            }
         }
 
         int updatedCount = 0;
         for (Map.Entry<Integer, PendingSegmentChange> entry : mergedChanges.entrySet()) {
-            TranscriptSegment original = segmentMap.get(entry.getKey());
+            Integer seqId = entry.getKey();
+            TranscriptSegment original = segmentMap.get(seqId);
+            SegmentStatus origStatus = original.getStatus() == null ? SegmentStatus.ACTIVE : original.getStatus();
             PendingSegmentChange change = entry.getValue();
             boolean changed = !Objects.equals(original.getSpeakerId(), change.speakerId)
-                    || !Objects.equals(original.getEditedText(), change.editedText);
+                    || !Objects.equals(original.getEditedText(), change.editedText)
+                    || origStatus != change.status
+                    || !Objects.equals(original.getMergedIntoSeqId(), change.mergedIntoSeqId);
             if (!changed) {
                 continue;
             }
@@ -166,7 +249,20 @@ public class TranscriptService {
                             .eq(TranscriptSegment::getInterviewId, interviewId)
                             .set(TranscriptSegment::getSpeakerId, change.speakerId)
                             .set(TranscriptSegment::getEditedText, change.editedText)
+                            .set(TranscriptSegment::getStatus, change.status)
+                            .set(TranscriptSegment::getMergedIntoSeqId, change.mergedIntoSeqId)
                             .set(TranscriptSegment::getEditSource, EditSource.MANUAL));
+
+            // Keep merge graph single-hop: repoint any existing merged children of this segment to the new target.
+            if (change.status == SegmentStatus.MERGED && change.mergedIntoSeqId != null) {
+                transcriptSegmentMapper.update(
+                        null,
+                        Wrappers.<TranscriptSegment>lambdaUpdate()
+                                .eq(TranscriptSegment::getInterviewId, interviewId)
+                                .eq(TranscriptSegment::getStatus, SegmentStatus.MERGED)
+                                .eq(TranscriptSegment::getMergedIntoSeqId, seqId)
+                                .set(TranscriptSegment::getMergedIntoSeqId, change.mergedIntoSeqId));
+            }
             updatedCount++;
         }
         return updatedCount;
@@ -180,24 +276,39 @@ public class TranscriptService {
         }
     }
 
-    private SegmentView toSegmentView(TranscriptSegment segment) {
+    private SegmentView toSegmentView(TranscriptSegment segment, Map<Integer, Long> effectiveEndMsMap) {
+        SegmentStatus status = segment.getStatus() == null ? SegmentStatus.ACTIVE : segment.getStatus();
+        long endMs = status == SegmentStatus.ACTIVE
+                ? effectiveEndMsMap.getOrDefault(segment.getSeqId(), segment.getEndMs())
+                : segment.getEndMs();
         return new SegmentView(
                 segment.getSeqId(),
                 segment.getStartMs(),
-                segment.getEndMs(),
+                endMs,
                 segment.getRawSpeakerId(),
                 segment.getSpeakerId(),
+                segment.getRawText(),
                 segment.getEditedText(),
-                segment.getEditSource());
+                segment.getEditSource(),
+                status,
+                segment.getMergedIntoSeqId());
     }
 
     private static final class PendingSegmentChange {
         private String speakerId;
         private String editedText;
+        private SegmentStatus status;
+        private Integer mergedIntoSeqId;
 
-        private PendingSegmentChange(String speakerId, String editedText) {
+        private PendingSegmentChange(
+                String speakerId,
+                String editedText,
+                SegmentStatus status,
+                Integer mergedIntoSeqId) {
             this.speakerId = speakerId;
             this.editedText = editedText;
+            this.status = status;
+            this.mergedIntoSeqId = mergedIntoSeqId;
         }
     }
 }

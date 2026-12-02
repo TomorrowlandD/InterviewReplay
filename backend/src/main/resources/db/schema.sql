@@ -76,11 +76,14 @@ CREATE TABLE IF NOT EXISTS transcript_segment (
     raw_text                TEXT         NOT NULL COMMENT 'ASR 原始转写底稿（只读保留）',
     edited_text             TEXT         NOT NULL COMMENT '当前展示与使用的文本（经 AI 预校对或人工校对）',
     edit_source             VARCHAR(16)  NOT NULL DEFAULT 'RAW' COMMENT 'RAW / AI / MANUAL（MANUAL 禁止被 AI 覆盖）',
+    status                  VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE / DELETED / MERGED',
+    merged_into_seq_id      INT          NULL COMMENT '当 status=MERGED 时指向合并目标句 seq_id',
 
     created_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uk_interview_seq (interview_id, seq_id),
-    INDEX idx_interview_time (interview_id, start_ms)
+    INDEX idx_interview_time (interview_id, start_ms),
+    INDEX idx_interview_status (interview_id, status, seq_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='逐字稿句子表';
 
 
