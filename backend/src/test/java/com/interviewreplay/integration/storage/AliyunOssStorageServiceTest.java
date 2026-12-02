@@ -1,0 +1,109 @@
+package com.interviewreplay.integration.storage;
+
+import com.aliyun.oss.OSS;
+import com.aliyun.oss.OSSException;
+import com.aliyun.oss.model.OSSObject;
+import com.aliyun.oss.model.ObjectMetadata;
+import com.interviewreplay.config.OssProperties;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class AliyunOssStorageServiceTest {
+    private final OSS oss = mock(OSS.class);
+    private final OssProperties properties = new OssProperties();
+    private final AliyunOssStorageService storage = new AliyunOssStorageService(properties, oss);
+
+    AliyunOssStorageServiceTest() {
+        properties.setBucketName("test-bucket");
+    }
+
+    @Test
+    void uploadsStreamAndMetadataAndShutsDownClient() {
+        var audio = new ByteArrayInputStream(new byte[]{1, 2});
+        storage.upload("audio", audio, 2, "audio/mpeg");
+        var metadata = ArgumentCaptor.forClass(ObjectMetadata.class);
+        verify(oss).putObject(eq("test-bucket"), eq("audio"), same(audio), metadata.capture());
+        assertThat(metadata.getValue().getContentLength()).isEqualTo(2);
+        assertThat(metadata.getValue().getContentType()).isEqualTo("audio/mpeg");
+        storage.close();
+        verify(oss).shutdown();
+    }
+
+    @Test
+    void returnsDownloadedFileAndClosesOssObject() throws Exception {
+        var object = mock(OSSObject.class);
+        when(oss.getObject("test-bucket", "audio")).thenReturn(object);
+        when(object.getObjectContent()).thenReturn(new ByteArrayInputStream(new byte[]{1, 2}));
+        Path file = storage.downloadToTempFile("audio", ".wav");
+        try {
+            assertThat(file.toString()).endsWith(".wav");
+            assertThat(Files.readAllBytes(file)).containsExactly(1, 2);
+            verify(object).close();
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
+    void cleansUpDownloadWhenStreamFails() throws Exception {
+        var object = mock(OSSObject.class);
+        when(oss.getObject("test-bucket", "audio")).thenReturn(object);
+        when(object.getObjectContent()).thenReturn(new InputStream() {
+            @Override public int read() throws IOException { throw new IOException("interrupted stream"); }
+        });
+        String suffix = "." + UUID.randomUUID();
+        assertThatThrownBy(() -> storage.downloadToTempFile("audio", suffix)).isInstanceOf(UncheckedIOException.class);
+        try (var files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            assertThat(files.filter(file -> file.toString().endsWith(suffix))).isEmpty();
+        }
+        verify(object).close();
+    }
+
+    @Test
+    void signsUsingTheSameExpiryReturnedToCaller() throws Exception {
+        when(oss.generatePresignedUrl(eq("test-bucket"), eq("audio"), any(Date.class)))
+                .thenReturn(URI.create("https://oss.example/audio?signed=fixture").toURL());
+        verifyExpiry(null, Duration.ofMinutes(30));
+        properties.setSignedUrlTtl(Duration.ofMinutes(8));
+        verifyExpiry(null, Duration.ofMinutes(8));
+        verifyExpiry(Duration.ofSeconds(45), Duration.ofSeconds(45));
+    }
+
+    private void verifyExpiry(Duration requested, Duration expected) {
+        Instant earliest = Instant.now().minusSeconds(1).plus(expected);
+        var result = storage.generatePresignedUrl("audio", requested);
+        Instant expiry = result.expiresAt().toInstant();
+        assertThat(expiry).isBetween(earliest, Instant.now().plus(expected));
+        assertThat(result.url()).isEqualTo("https://oss.example/audio?signed=fixture");
+        verify(oss).generatePresignedUrl("test-bucket", "audio", Date.from(expiry));
+    }
+
+    @Test
+    void deletesIdempotentlyButPropagatesOtherFailures() {
+        storage.deleteIfExists("audio");
+        var missing = mock(OSSException.class);
+        when(missing.getErrorCode()).thenReturn("NoSuchKey");
+        doThrow(missing).when(oss).deleteObject("test-bucket", "missing");
+        storage.deleteIfExists("missing");
+        var denied = mock(OSSException.class);
+        when(denied.getErrorCode()).thenReturn("AccessDenied");
+        doThrow(denied).when(oss).deleteObject("test-bucket", "denied");
+        assertThatThrownBy(() -> storage.deleteIfExists("denied")).isSameAs(denied);
+        verify(oss).deleteObject("test-bucket", "audio");
+    }
+}
