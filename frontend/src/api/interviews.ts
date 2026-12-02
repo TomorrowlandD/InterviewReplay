@@ -1,4 +1,4 @@
-import { downloadBlob, requestJson } from '@/api/http'
+import { downloadBlob, requestJson, uploadFormDataWithProgress, type UploadProgress } from '@/api/http'
 import { mockApi } from '@/api/mockStore'
 import type {
   AnalysisStatusResponse,
@@ -83,14 +83,19 @@ export const interviewApi = {
     return requestJson(`/api/v1/interviews/${id}`, { method: 'DELETE' })
   },
 
-  uploadAudio(id: number, file: File): Promise<JobDispatchResponse> {
-    if (isDemoMode()) return mockApi.uploadAudio(id, file)
+  uploadAudio(
+    id: number,
+    file: File,
+    onProgress?: (progress: UploadProgress) => void
+  ): Promise<JobDispatchResponse> {
+    if (isDemoMode()) return mockApi.uploadAudio(id, file, onProgress)
     const formData = new FormData()
     formData.append('file', file)
-    return requestJson(`/api/v1/interviews/${id}/audio`, {
-      method: 'POST',
-      body: formData,
-    })
+    return uploadFormDataWithProgress<JobDispatchResponse>(
+      `/api/v1/interviews/${id}/audio`,
+      formData,
+      onProgress
+    )
   },
 
   getAudioUrl(id: number): Promise<AudioUrlResponse> {

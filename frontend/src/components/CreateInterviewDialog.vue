@@ -4,12 +4,17 @@
     title="新建面试档案"
     width="560px"
     destroy-on-close
+    :close-on-click-modal="!submitting"
+    :close-on-press-escape="!submitting"
+    :show-close="!submitting"
+    :before-close="handleBeforeClose"
     @close="handleClose"
   >
     <el-form
       ref="formRef"
       :model="form"
       :rules="rules"
+      :disabled="submitting"
       label-position="top"
       class="space-y-1"
     >
@@ -75,14 +80,42 @@
             </p>
           </div>
 
-          <div v-else class="flex items-center justify-between gap-3 text-left">
-            <div class="min-w-0">
-              <div class="truncate text-sm font-medium text-slate-800">{{ selectedFile.name }}</div>
-              <div class="text-xs text-slate-500">
-                {{ (selectedFile.size / 1024 / 1024).toFixed(2) }} MB
+          <div v-else class="space-y-2.5 text-left">
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="truncate text-sm font-medium text-slate-800">{{ selectedFile.name }}</div>
+                <div class="text-xs text-slate-500">
+                  {{ formatMb(selectedFile.size) }} MB
+                </div>
+              </div>
+              <el-button link type="danger" :disabled="submitting" @click="clearFile">移除</el-button>
+            </div>
+
+            <!-- 实时上传进度条 -->
+            <div
+              v-if="submitting"
+              class="rounded-lg border border-indigo-200/80 bg-indigo-50/60 px-3 py-2.5 space-y-1.5"
+            >
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <span class="font-medium text-indigo-900">{{ uploadStatusText }}</span>
+                <span class="shrink-0 tabular-nums font-semibold text-indigo-700">
+                  {{ uploadPercent }}%
+                </span>
+              </div>
+              <el-progress
+                :percentage="uploadPercent"
+                :stroke-width="8"
+                :show-text="false"
+                :striped="uploadPercent >= 100"
+                :striped-flow="uploadPercent >= 100"
+              />
+              <div class="flex items-center justify-between text-[11px] text-indigo-700/80 tabular-nums">
+                <span>
+                  {{ formatMb(uploadedBytes) }} / {{ formatMb(uploadTotalBytes || selectedFile.size) }} MB
+                </span>
+                <span>上传期间已锁定弹窗，请勿关闭或刷新页面</span>
               </div>
             </div>
-            <el-button link type="danger" @click="clearFile">移除</el-button>
           </div>
         </div>
       </el-form-item>
@@ -100,9 +133,9 @@
 
     <template #footer>
       <div class="flex items-center justify-end gap-2">
-        <el-button @click="handleClose">取消</el-button>
+        <el-button :disabled="submitting" @click="handleClose">取消</el-button>
         <el-button type="primary" :loading="submitting" @click="handleSubmit">
-          {{ selectedFile ? '创建并上传解析' : '仅创建档案' }}
+          {{ submitButtonText }}
         </el-button>
       </div>
     </template>
@@ -110,7 +143,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import { interviewApi } from '@/api/interviews'
@@ -130,6 +163,53 @@ const formRef = ref<FormInstance>()
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
 const submitting = ref(false)
+const uploadPhase = ref<'idle' | 'creating' | 'uploading'>('idle')
+const uploadPercent = ref(0)
+const uploadedBytes = ref(0)
+const uploadTotalBytes = ref(0)
+const createdInterviewId = ref<number | null>(null)
+
+function formatMb(bytes: number): string {
+  return (bytes / 1024 / 1024).toFixed(2)
+}
+
+const uploadStatusText = computed(() => {
+  if (uploadPhase.value === 'creating') {
+    return '正在创建面试档案...'
+  }
+  if (uploadPercent.value >= 100) {
+    return '文件已传输至服务端，正在写入私有 OSS 并启动转码...'
+  }
+  return '正在上传面试录音...'
+})
+
+const submitButtonText = computed(() => {
+  if (submitting.value && selectedFile.value) {
+    if (uploadPhase.value === 'creating') return '创建档案中...'
+    if (uploadPercent.value >= 100) return '正在写入 OSS...'
+    return `上传中 ${uploadPercent.value}%`
+  }
+  return selectedFile.value ? '创建并上传解析' : '仅创建档案'
+})
+
+function handleBeforeUnload(e: BeforeUnloadEvent) {
+  if (!submitting.value) return
+  e.preventDefault()
+  e.returnValue = ''
+}
+
+function setUnloadGuard(enabled: boolean) {
+  if (typeof window === 'undefined') return
+  if (enabled) {
+    window.addEventListener('beforeunload', handleBeforeUnload)
+  } else {
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+  }
+}
+
+onUnmounted(() => {
+  setUnloadGuard(false)
+})
 
 function defaultDateTime(): string {
   const d = new Date()
@@ -162,12 +242,17 @@ watch(
       form.interviewTime = defaultDateTime()
       form.resultStatus = 'PENDING'
       selectedFile.value = null
+      uploadPhase.value = 'idle'
+      uploadPercent.value = 0
+      uploadedBytes.value = 0
+      uploadTotalBytes.value = 0
+      createdInterviewId.value = null
     }
   }
 )
 
 function acceptFile(file: File | undefined) {
-  if (!file) return
+  if (submitting.value || !file) return
   const err = validateAudioFile(file)
   if (err) {
     ElMessage.error(err)
@@ -187,7 +272,16 @@ function handleDrop(e: DragEvent) {
 }
 
 function clearFile() {
+  if (submitting.value) return
   selectedFile.value = null
+}
+
+function handleBeforeClose(done: () => void) {
+  if (submitting.value) {
+    ElMessage.warning('录音正在上传中，请勿关闭弹窗')
+    return
+  }
+  done()
 }
 
 function handleClose() {
@@ -201,28 +295,47 @@ async function handleSubmit() {
   if (!valid) return
 
   submitting.value = true
+  uploadPhase.value = 'creating'
+  uploadPercent.value = 0
+  uploadedBytes.value = 0
+  uploadTotalBytes.value = selectedFile.value?.size ?? 0
+  setUnloadGuard(Boolean(selectedFile.value))
+
   try {
-    const { id } = await interviewApi.createInterview({
-      company: form.company.trim(),
-      position: form.position.trim(),
-      roundName: form.roundName.trim(),
-      interviewTime: form.interviewTime,
-      resultStatus: form.resultStatus,
-    })
+    let id = createdInterviewId.value
+    if (id === null) {
+      const created = await interviewApi.createInterview({
+        company: form.company.trim(),
+        position: form.position.trim(),
+        roundName: form.roundName.trim(),
+        interviewTime: form.interviewTime,
+        resultStatus: form.resultStatus,
+      })
+      id = created.id
+      createdInterviewId.value = id
+    }
 
     if (selectedFile.value) {
-      await interviewApi.uploadAudio(id, selectedFile.value)
+      uploadPhase.value = 'uploading'
+      await interviewApi.uploadAudio(id, selectedFile.value, (progress) => {
+        uploadPercent.value = progress.percent
+        uploadedBytes.value = progress.loaded
+        uploadTotalBytes.value = progress.total
+      })
       ElMessage.success('已创建档案并开始异步转码与转写')
     } else {
       ElMessage.success('面试档案已创建')
     }
 
+    createdInterviewId.value = null
     emit('update:visible', false)
     emit('created', id)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '创建失败')
   } finally {
     submitting.value = false
+    uploadPhase.value = 'idle'
+    setUnloadGuard(false)
   }
 }
 </script>

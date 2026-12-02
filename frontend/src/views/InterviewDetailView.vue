@@ -309,8 +309,47 @@
                 :loading="uploadingAudio"
                 @click="reuploadInputRef?.click()"
               >
-                选择录音文件并开始解析
+                {{
+                  uploadingAudio
+                    ? uploadPercent >= 100
+                      ? '正在写入 OSS...'
+                      : `上传中 ${uploadPercent}%`
+                    : '选择录音文件并开始解析'
+                }}
               </el-button>
+
+              <!-- 实时上传进度条 -->
+              <div
+                v-if="uploadingAudio"
+                class="rounded-lg border border-indigo-200/80 bg-indigo-50/60 px-3.5 py-2.5 space-y-1.5"
+              >
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="truncate font-medium text-indigo-900">
+                    {{
+                      uploadPercent >= 100
+                        ? '文件已传输至服务端，正在写入私有 OSS 并启动转码...'
+                        : `正在上传：${uploadingFileName}`
+                    }}
+                  </span>
+                  <span class="shrink-0 tabular-nums font-semibold text-indigo-700">
+                    {{ uploadPercent }}%
+                  </span>
+                </div>
+                <el-progress
+                  :percentage="uploadPercent"
+                  :stroke-width="8"
+                  :show-text="false"
+                  :striped="uploadPercent >= 100"
+                  :striped-flow="uploadPercent >= 100"
+                />
+                <div class="flex items-center justify-between text-[11px] text-indigo-700/80 tabular-nums">
+                  <span>
+                    {{ (uploadedBytes / 1024 / 1024).toFixed(2) }} /
+                    {{ (uploadTotalBytes / 1024 / 1024).toFixed(2) }} MB
+                  </span>
+                  <span>上传期间请勿离开或刷新当前页面</span>
+                </div>
+              </div>
             </div>
 
             <!-- 解析任务日志信息 -->
@@ -385,7 +424,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Download, Plus } from '@element-plus/icons-vue'
 import { ApiError } from '@/api/http'
@@ -448,6 +487,10 @@ const savingTranscript = ref(false)
 const savingMeta = ref(false)
 const savingQa = ref(false)
 const uploadingAudio = ref(false)
+const uploadPercent = ref(0)
+const uploadedBytes = ref(0)
+const uploadTotalBytes = ref(0)
+const uploadingFileName = ref('')
 
 const qaDialogVisible = ref(false)
 const editingQa = ref<QaItem | null>(null)
@@ -565,9 +608,36 @@ function syncPolling() {
   }
 }
 
+function handleBeforeUnload(e: BeforeUnloadEvent) {
+  if (!uploadingAudio.value) return
+  e.preventDefault()
+  e.returnValue = ''
+}
+
+function setUnloadGuard(enabled: boolean) {
+  if (typeof window === 'undefined') return
+  if (enabled) {
+    window.addEventListener('beforeunload', handleBeforeUnload)
+  } else {
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+  }
+}
+
 function goBack() {
+  if (uploadingAudio.value) {
+    ElMessage.warning('录音正在上传中，请等待上传完成后再离开当前页面')
+    return
+  }
   router.push({ name: 'interview-list' })
 }
+
+onBeforeRouteLeave(() => {
+  if (uploadingAudio.value) {
+    ElMessage.warning('录音正在上传中，请等待上传完成后再离开当前页面')
+    return false
+  }
+  return true
+})
 
 function handleSeekFromTranscript(ms: number) {
   playerRef.value?.seekToMs(ms, true)
@@ -805,8 +875,17 @@ async function handleUploadAudioInDetail(e: Event) {
     return
   }
   uploadingAudio.value = true
+  uploadingFileName.value = file.name
+  uploadPercent.value = 0
+  uploadedBytes.value = 0
+  uploadTotalBytes.value = file.size
+  setUnloadGuard(true)
   try {
-    const res = await interviewApi.uploadAudio(props.id, file)
+    const res = await interviewApi.uploadAudio(props.id, file, (progress) => {
+      uploadPercent.value = progress.percent
+      uploadedBytes.value = progress.loaded
+      uploadTotalBytes.value = progress.total
+    })
     detail.value.hasAudio = true
     detail.value.analysisStatus = res.analysisStatus
     ElMessage.success('录音已上传并开始异步转码与转写')
@@ -815,6 +894,11 @@ async function handleUploadAudioInDetail(e: Event) {
     ElMessage.error(err instanceof Error ? err.message : '上传失败')
   } finally {
     uploadingAudio.value = false
+    uploadingFileName.value = ''
+    uploadPercent.value = 0
+    uploadedBytes.value = 0
+    uploadTotalBytes.value = 0
+    setUnloadGuard(false)
   }
 }
 
@@ -860,6 +944,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
+  setUnloadGuard(false)
 })
 </script>
 

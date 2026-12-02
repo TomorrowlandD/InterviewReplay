@@ -497,8 +497,24 @@ export const mockApi = {
     return { deleted: true }
   },
 
-  async uploadAudio(id: number, file: File): Promise<JobDispatchResponse> {
-    await delay(250)
+  async uploadAudio(
+    id: number,
+    file: File,
+    onProgress?: (progress: { loaded: number; total: number; percent: number }) => void
+  ): Promise<JobDispatchResponse> {
+    const total = Math.max(file.size, 1)
+    if (onProgress) {
+      for (const percent of [20, 55, 85, 100]) {
+        onProgress({
+          loaded: Math.round((total * percent) / 100),
+          total,
+          percent,
+        })
+        await delay(90)
+      }
+    } else {
+      await delay(250)
+    }
     const entry = findEntry(id)
     const jobId = nextJobId++
     entry.detail.hasAudio = true

@@ -64,6 +64,71 @@ export async function requestJson<T>(
   return payload.data
 }
 
+export interface UploadProgress {
+  loaded: number
+  total: number
+  percent: number
+}
+
+export function uploadFormDataWithProgress<T>(
+  path: string,
+  formData: FormData,
+  onProgress?: (progress: UploadProgress) => void
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', buildUrl(path))
+
+    xhr.upload.addEventListener('progress', (event) => {
+      if (!onProgress || !event.lengthComputable || event.total <= 0) return
+      const percent = Math.min(100, Math.round((event.loaded / event.total) * 100))
+      onProgress({
+        loaded: event.loaded,
+        total: event.total,
+        percent,
+      })
+    })
+
+    xhr.addEventListener('load', () => {
+      const ok = xhr.status >= 200 && xhr.status < 300
+      let payload: ApiResponse<T> | null = null
+      try {
+        payload = JSON.parse(xhr.responseText) as ApiResponse<T>
+      } catch {
+        if (!ok) {
+          reject(new ApiError(xhr.status * 100, `上传失败 (HTTP ${xhr.status})`, xhr.status))
+          return
+        }
+        reject(new ApiError(50001, '响应格式解析失败', xhr.status))
+        return
+      }
+
+      if (!ok || payload.code !== 0) {
+        reject(
+          new ApiError(
+            payload.code ?? xhr.status * 100,
+            payload.message || `上传失败 (HTTP ${xhr.status})`,
+            xhr.status
+          )
+        )
+        return
+      }
+
+      resolve(payload.data)
+    })
+
+    xhr.addEventListener('error', () => {
+      reject(new ApiError(0, '网络异常，录音上传失败，请检查网络或后端服务状态', 0))
+    })
+
+    xhr.addEventListener('abort', () => {
+      reject(new ApiError(0, '录音上传已取消', 0))
+    })
+
+    xhr.send(formData)
+  })
+}
+
 export async function downloadBlob(path: string, fallbackFilename: string): Promise<void> {
   const response = await fetch(buildUrl(path), { method: 'GET' })
   if (!response.ok) {
