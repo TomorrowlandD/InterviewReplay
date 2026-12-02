@@ -1,0 +1,908 @@
+import { ApiError } from '@/api/http'
+import { getMockAudioBlobUrl } from '@/api/mockAudio'
+import {
+  ERROR_CODES,
+  type AnalysisStatus,
+  type AnalysisStatusResponse,
+  type AudioUrlResponse,
+  type CreateInterviewPayload,
+  type CreateQaPayload,
+  type InterviewDetail,
+  type InterviewSummary,
+  type JobDispatchResponse,
+  type LatestJobInfo,
+  type ListInterviewsQuery,
+  type ListQasQuery,
+  type PageResponse,
+  type QaItem,
+  type QaListResponse,
+  type TranscriptResponse,
+  type TranscriptSegment,
+  type UpdateInterviewPayload,
+  type UpdateQaPayload,
+  type UpdateTranscriptPayload,
+  type UpdateTranscriptResponse,
+} from '@/types/interview'
+
+interface MockInterviewEntry {
+  detail: InterviewDetail
+  latestJob: LatestJobInfo | null
+  segments: TranscriptSegment[]
+  qas: QaItem[]
+}
+
+const nowIso = () => new Date().toISOString().slice(0, 19)
+
+let nextInterviewId = 104
+let nextJobId = 500
+let nextQaId = 900
+
+function createInitialEntries(): MockInterviewEntry[] {
+  const bytedanceSegments: TranscriptSegment[] = [
+    {
+      seqId: 1,
+      startMs: 3000,
+      endMs: 11000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '你好，欢迎参加字节跳动 Java 后端一面，先简单做个自我介绍吧。',
+      editSource: 'RAW',
+    },
+    {
+      seqId: 2,
+      startMs: 12000,
+      endMs: 28000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: '面试官你好，我目前在准备后端开发实习，主力技术栈是 Java、Spring Boot 和 MySQL，最近做了两个偏工程落地的项目。',
+      editSource: 'AI',
+    },
+    {
+      seqId: 3,
+      startMs: 31000,
+      endMs: 39000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '先聊一下基础吧，你了解 MySQL InnoDB 里的 MVCC 是怎么实现的吗？',
+      editSource: 'AI',
+    },
+    {
+      seqId: 4,
+      startMs: 40000,
+      endMs: 62000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: 'MVCC 是多版本并发控制，主要依赖每行记录里的隐藏列 trx_id 和 roll_pointer、Undo Log 版本链，以及查询时生成的 Read View。',
+      editSource: 'MANUAL',
+    },
+    {
+      seqId: 5,
+      startMs: 64000,
+      endMs: 73000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '那 Read View 在 RC 和 RR 两个隔离级别下的生成时机有什么区别？能彻底解决幻读吗？',
+      editSource: 'AI',
+    },
+    {
+      seqId: 6,
+      startMs: 75000,
+      endMs: 98000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: 'RC 是每次快照读都重新生成 Read View，RR 是事务第一次快照读时生成并复用；快照读下能避免大部分幻读，但当前读还是需要靠 Next-Key Lock 配合。',
+      editSource: 'RAW',
+    },
+    {
+      seqId: 7,
+      startMs: 102000,
+      endMs: 112000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '你简历里写到异步任务流水线，如果任务刚落库还没进线程池服务就重启了，你怎么保证不卡死？',
+      editSource: 'AI',
+    },
+    {
+      seqId: 8,
+      startMs: 114000,
+      endMs: 138000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: '我们在同一个事务里 CAS 更新场次状态并落 analysis_job，事务 afterCommit 后再投递线程池；服务启动时会通过 ApplicationRunner 扫描遗留的 QUEUED 和 RUNNING 任务做恢复或转为可重试失败。',
+      editSource: 'AI',
+    },
+    {
+      seqId: 9,
+      startMs: 144000,
+      endMs: 152000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '差不多就这些，最后你这边有什么想反问我的吗？',
+      editSource: 'RAW',
+    },
+    {
+      seqId: 10,
+      startMs: 154000,
+      endMs: 174000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: '想了解一下团队目前核心业务方向、日常实习生主要负责的模块，以及如果能进二面更侧重哪方面的考察。',
+      editSource: 'RAW',
+    },
+  ]
+
+  const bytedanceQas: QaItem[] = [
+    {
+      id: 801,
+      sortOrder: 1,
+      category: '自我介绍',
+      question: '个人背景与核心项目简介',
+      answerSummary: '介绍了 Java / Spring Boot / MySQL 主力技术栈与近期工程项目经历。',
+      startSeqId: 1,
+      endSeqId: 2,
+      startMs: 3000,
+      endMs: 28000,
+      userNotes: '自我介绍控制在 1 分钟左右节奏不错，下次可以把项目亮点量化。',
+      userReference: '',
+      isStarred: false,
+      masteryStatus: 'MASTERED',
+      source: 'AI',
+      updatedAt: '2026-12-01T15:30:00',
+    },
+    {
+      id: 802,
+      sortOrder: 2,
+      category: '基础知识',
+      question: 'MySQL InnoDB 的 MVCC 实现原理是什么？',
+      answerSummary: '答出了隐藏列 trx_id / roll_pointer、Undo Log 版本链与 Read View 三要素。',
+      startSeqId: 3,
+      endSeqId: 4,
+      startMs: 31000,
+      endMs: 62000,
+      userNotes: '主干答对了，但没有主动展开 Read View 的 4 个核心字段。',
+      userReference: 'm_ids / min_trx_id / max_trx_id / creator_trx_id 可见性判断规则。',
+      isStarred: true,
+      masteryStatus: 'ORGANIZED',
+      source: 'AI',
+      updatedAt: '2026-12-01T15:35:00',
+    },
+    {
+      id: 803,
+      sortOrder: 3,
+      category: '基础知识',
+      question: 'Read View 在 RC 与 RR 下的区别，以及能否彻底解决幻读？',
+      answerSummary: '区分了 RC 每次读生成与 RR 首次读复用；指出当前读仍需 Next-Key Lock 配合。',
+      startSeqId: 5,
+      endSeqId: 6,
+      startMs: 64000,
+      endMs: 98000,
+      userNotes: '漏讲了“先快照读再当前读”导致同一事务内幻读的经典边界场景，需要补一下。',
+      userReference: 'SELECT ... -> 另一事务 INSERT 提交 -> UPDATE 触发当前读改写 trx_id -> 再次 SELECT 可见。',
+      isStarred: true,
+      masteryStatus: 'TODO',
+      source: 'AI',
+      updatedAt: '2026-12-01T15:38:00',
+    },
+    {
+      id: 804,
+      sortOrder: 4,
+      category: '项目深挖',
+      question: '异步任务落库后未进线程池服务重启，如何避免任务卡死？',
+      answerSummary: '阐述了同事务 CAS + afterCommit 派发 + ApplicationRunner 启动扫描恢复或转可重试失败态。',
+      startSeqId: 7,
+      endSeqId: 8,
+      startMs: 102000,
+      endMs: 138000,
+      userNotes: '面试官对启动恢复和 external_task_id 续查反馈很好。',
+      userReference: '',
+      isStarred: true,
+      masteryStatus: 'MASTERED',
+      source: 'AI',
+      updatedAt: '2026-12-01T15:42:00',
+    },
+    {
+      id: 805,
+      sortOrder: 5,
+      category: '反问',
+      question: '反问团队业务方向与实习生职责',
+      answerSummary: '了解了团队核心中台业务及二面偏重场景设计与系统稳定性考察。',
+      startSeqId: 9,
+      endSeqId: 10,
+      startMs: 144000,
+      endMs: 174000,
+      userNotes: '二面重点准备高并发场景设计与 MySQL 索引调优。',
+      userReference: '',
+      isStarred: false,
+      masteryStatus: 'ORGANIZED',
+      source: 'AI',
+      updatedAt: '2026-12-01T15:45:00',
+    },
+  ]
+
+  const meituanSegments: TranscriptSegment[] = [
+    {
+      seqId: 1,
+      startMs: 5000,
+      endMs: 18000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '我们直接看场景题：如果接口下游第三方服务偶发 429 限流，你在后端怎么设计重试与保护？',
+      editSource: 'AI',
+    },
+    {
+      seqId: 2,
+      startMs: 20000,
+      endMs: 46000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: '我会先用有界线程池隔离慢 IO，再结合指数退避加抖动做有限次重试，同时把外部任务 ID 持久化，避免重复提交造成重复计费。',
+      editSource: 'AI',
+    },
+    {
+      seqId: 3,
+      startMs: 50000,
+      endMs: 63000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '那如果本地幂等保证了只发一次，但发出去之后网络超时了，还能保证 100% 不重复扣费吗？',
+      editSource: 'RAW',
+    },
+    {
+      seqId: 4,
+      startMs: 65000,
+      endMs: 92000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: '如果第三方接口本身不提供幂等键，本地幂等只能大幅降低重复调用风险，无法在数学上 100% 消除超时重试导致的二次计费，必须配合外部任务查单兜底。',
+      editSource: 'AI',
+    },
+  ]
+
+  const antSegments: TranscriptSegment[] = [
+    {
+      seqId: 1,
+      startMs: 4000,
+      endMs: 16000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '介绍一下你在 ResearchAgent 里怎么处理长上下文与工具调用失败的。',
+      editSource: 'RAW',
+    },
+    {
+      seqId: 2,
+      startMs: 18000,
+      endMs: 42000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: '我们做了分阶段摘要压缩，同时对工具超时和格式错误做了结构化重试与降级。',
+      editSource: 'RAW',
+    },
+  ]
+
+  return [
+    {
+      detail: {
+        id: 101,
+        company: '字节跳动',
+        position: 'Java 后端开发实习生',
+        roundName: '一面',
+        interviewTime: '2026-12-01T14:00:00',
+        resultStatus: 'PASSED',
+        analysisStatus: 'COMPLETED',
+        lastErrorMessage: null,
+        hasAudio: true,
+        audioDurationMs: 180000,
+        audioFileSize: 28_450_120,
+        speakerMapping: { '0': '面试官', '1': '候选人' },
+        transcriptVersion: 2,
+        qaSourceVersion: 2,
+        transcriptStale: false,
+        qaManuallyModified: true,
+        qaCount: bytedanceQas.length,
+        summaryNotes: '整体氛围很好，基础问得偏深（MVCC + 幻读边界），项目深挖对状态机和启动自愈认可度高。二面重点准备场景设计。',
+        createdAt: '2026-12-01T15:10:00',
+        updatedAt: '2026-12-01T15:45:00',
+      },
+      latestJob: {
+        id: 401,
+        jobType: 'EXTRACT_QA',
+        status: 'SUCCEEDED',
+        currentStage: 'EXTRACTING',
+        errorMessage: null,
+        startedAt: '2026-12-01T15:20:00',
+        finishedAt: '2026-12-01T15:21:12',
+      },
+      segments: bytedanceSegments,
+      qas: bytedanceQas,
+    },
+    {
+      detail: {
+        id: 102,
+        company: '美团',
+        position: 'Java 后端开发',
+        roundName: '二面',
+        interviewTime: '2026-12-02T10:30:00',
+        resultStatus: 'PENDING',
+        analysisStatus: 'READY_FOR_EXTRACT',
+        lastErrorMessage: null,
+        hasAudio: true,
+        audioDurationMs: 180000,
+        audioFileSize: 22_110_400,
+        speakerMapping: { '0': '面试官', '1': '候选人' },
+        transcriptVersion: 1,
+        qaSourceVersion: null,
+        transcriptStale: false,
+        qaManuallyModified: false,
+        qaCount: 0,
+        summaryNotes: 'AI 增量预校对已完成，检查完文稿后即可点击「提取结构化问答」。',
+        createdAt: '2026-12-02T11:40:00',
+        updatedAt: '2026-12-02T11:45:00',
+      },
+      latestJob: {
+        id: 402,
+        jobType: 'TRANSCRIBE_AND_PROOFREAD',
+        status: 'SUCCEEDED',
+        currentStage: 'PROOFREADING',
+        errorMessage: null,
+        startedAt: '2026-12-02T11:40:10',
+        finishedAt: '2026-12-02T11:43:05',
+      },
+      segments: meituanSegments,
+      qas: [],
+    },
+    {
+      detail: {
+        id: 103,
+        company: '蚂蚁集团',
+        position: 'Agent 工程实习生',
+        roundName: '一面',
+        interviewTime: '2026-12-02T16:00:00',
+        resultStatus: 'PENDING',
+        analysisStatus: 'PROOFREAD_FAILED',
+        lastErrorMessage: 'DeepSeek 增量校对请求超时（原始逐字稿已完整落库，可重试校对或跳过校对直接查看）',
+        hasAudio: true,
+        audioDurationMs: 180000,
+        audioFileSize: 19_800_000,
+        speakerMapping: {},
+        transcriptVersion: 1,
+        qaSourceVersion: null,
+        transcriptStale: false,
+        qaManuallyModified: false,
+        qaCount: 0,
+        summaryNotes: '',
+        createdAt: '2026-12-02T17:10:00',
+        updatedAt: '2026-12-02T17:15:00',
+      },
+      latestJob: {
+        id: 403,
+        jobType: 'TRANSCRIBE_AND_PROOFREAD',
+        status: 'FAILED',
+        currentStage: 'PROOFREADING',
+        errorMessage: 'DeepSeek 增量校对请求超时',
+        startedAt: '2026-12-02T17:10:15',
+        finishedAt: '2026-12-02T17:12:40',
+      },
+      segments: antSegments,
+      qas: [],
+    },
+  ]
+}
+
+const store: MockInterviewEntry[] = createInitialEntries()
+
+const delay = (ms = 180) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function findEntry(id: number): MockInterviewEntry {
+  const entry = store.find((item) => item.detail.id === id)
+  if (!entry) {
+    throw new ApiError(ERROR_CODES.NOT_FOUND, '面试档案不存在或已删除', 404)
+  }
+  return entry
+}
+
+function computeStale(detail: InterviewDetail): boolean {
+  return detail.qaSourceVersion !== null && detail.qaSourceVersion !== detail.transcriptVersion
+}
+
+export const mockApi = {
+  async listInterviews(query: ListInterviewsQuery = {}): Promise<PageResponse<InterviewSummary>> {
+    await delay()
+    const kw = (query.keyword || '').trim().toLowerCase()
+    const filtered = store
+      .map((e) => e.detail)
+      .filter((d) => {
+        if (kw && !`${d.company} ${d.position} ${d.roundName}`.toLowerCase().includes(kw)) {
+          return false
+        }
+        if (query.resultStatus && d.resultStatus !== query.resultStatus) return false
+        if (query.analysisStatus && d.analysisStatus !== query.analysisStatus) return false
+        return true
+      })
+      .sort((a, b) => b.interviewTime.localeCompare(a.interviewTime))
+
+    const page = query.page || 1
+    const size = query.size || 20
+    const start = (page - 1) * size
+    const items: InterviewSummary[] = filtered.slice(start, start + size).map((d) => ({
+      id: d.id,
+      company: d.company,
+      position: d.position,
+      roundName: d.roundName,
+      interviewTime: d.interviewTime,
+      resultStatus: d.resultStatus,
+      analysisStatus: d.analysisStatus,
+      lastErrorMessage: d.lastErrorMessage,
+      audioDurationMs: d.audioDurationMs,
+      qaCount: d.qaCount,
+      createdAt: d.createdAt,
+    }))
+
+    return { items, total: filtered.length, page, size }
+  },
+
+  async createInterview(payload: CreateInterviewPayload): Promise<{ id: number }> {
+    await delay()
+    const id = nextInterviewId++
+    const ts = nowIso()
+    store.unshift({
+      detail: {
+        id,
+        company: payload.company,
+        position: payload.position,
+        roundName: payload.roundName,
+        interviewTime: payload.interviewTime,
+        resultStatus: payload.resultStatus || 'PENDING',
+        analysisStatus: 'PENDING',
+        lastErrorMessage: null,
+        hasAudio: false,
+        audioDurationMs: null,
+        audioFileSize: null,
+        speakerMapping: {},
+        transcriptVersion: 0,
+        qaSourceVersion: null,
+        transcriptStale: false,
+        qaManuallyModified: false,
+        qaCount: 0,
+        summaryNotes: '',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      latestJob: null,
+      segments: [],
+      qas: [],
+    })
+    return { id }
+  },
+
+  async getInterview(id: number): Promise<InterviewDetail> {
+    await delay(120)
+    const entry = findEntry(id)
+    entry.detail.transcriptStale = computeStale(entry.detail)
+    return structuredClone(entry.detail)
+  },
+
+  async updateInterview(id: number, payload: UpdateInterviewPayload): Promise<InterviewDetail> {
+    await delay()
+    const entry = findEntry(id)
+    Object.assign(entry.detail, payload, { updatedAt: nowIso() })
+    entry.detail.transcriptStale = computeStale(entry.detail)
+    return structuredClone(entry.detail)
+  },
+
+  async deleteInterview(id: number): Promise<{ deleted: true }> {
+    await delay()
+    const idx = store.findIndex((e) => e.detail.id === id)
+    if (idx === -1) throw new ApiError(ERROR_CODES.NOT_FOUND, '面试档案不存在', 404)
+    store.splice(idx, 1)
+    return { deleted: true }
+  },
+
+  async uploadAudio(id: number, file: File): Promise<JobDispatchResponse> {
+    await delay(250)
+    const entry = findEntry(id)
+    const jobId = nextJobId++
+    entry.detail.hasAudio = true
+    entry.detail.audioFileSize = file.size
+    entry.detail.audioDurationMs = 180000
+    entry.detail.analysisStatus = 'TRANSCODING'
+    entry.detail.lastErrorMessage = null
+    entry.detail.updatedAt = nowIso()
+    entry.latestJob = {
+      id: jobId,
+      jobType: 'TRANSCRIBE_AND_PROOFREAD',
+      status: 'RUNNING',
+      currentStage: 'TRANSCODING',
+      errorMessage: null,
+      startedAt: nowIso(),
+      finishedAt: null,
+    }
+
+    // 模拟阶段一异步流水线：TRANSCODING -> TRANSCRIBING -> PROOFREADING -> READY_FOR_EXTRACT
+    setTimeout(() => {
+      if (!store.includes(entry)) return
+      entry.detail.analysisStatus = 'TRANSCRIBING'
+      if (entry.latestJob) entry.latestJob.currentStage = 'TRANSCRIBING'
+    }, 900)
+    setTimeout(() => {
+      if (!store.includes(entry)) return
+      entry.detail.analysisStatus = 'PROOFREADING'
+      if (entry.latestJob) entry.latestJob.currentStage = 'PROOFREADING'
+    }, 1800)
+    setTimeout(() => {
+      if (!store.includes(entry)) return
+      entry.detail.analysisStatus = 'READY_FOR_EXTRACT'
+      entry.detail.transcriptVersion = Math.max(1, entry.detail.transcriptVersion + 1)
+      entry.detail.speakerMapping = { '0': '面试官', '1': '候选人' }
+      entry.detail.updatedAt = nowIso()
+      if (entry.segments.length === 0) {
+        entry.segments = [
+          {
+            seqId: 1,
+            startMs: 2000,
+            endMs: 12000,
+            rawSpeakerId: '0',
+            speakerId: '0',
+            editedText: '请介绍一下你在高并发或异步任务处理方面印象最深的一次排查经历。',
+            editSource: 'AI',
+          },
+          {
+            seqId: 2,
+            startMs: 14000,
+            endMs: 42000,
+            rawSpeakerId: '1',
+            speakerId: '1',
+            editedText: '在 InterviewReplay 里我们遇到了任务落库与线程池派发之间的重启空档，后来改成同事务建任务、afterCommit 派发加启动扫描自愈。',
+            editSource: 'AI',
+          },
+        ]
+      }
+      if (entry.latestJob) {
+        entry.latestJob.status = 'SUCCEEDED'
+        entry.latestJob.finishedAt = nowIso()
+      }
+    }, 2800)
+
+    return { jobId, analysisStatus: 'TRANSCODING' }
+  },
+
+  async getAudioUrl(id: number): Promise<AudioUrlResponse> {
+    await delay(100)
+    findEntry(id)
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString()
+    return {
+      url: getMockAudioBlobUrl(),
+      expiresAt,
+    }
+  },
+
+  async getAnalysisStatus(id: number): Promise<AnalysisStatusResponse> {
+    await delay(80)
+    const entry = findEntry(id)
+    const stale = computeStale(entry.detail)
+    entry.detail.transcriptStale = stale
+    return {
+      interviewId: entry.detail.id,
+      analysisStatus: entry.detail.analysisStatus,
+      lastErrorMessage: entry.detail.lastErrorMessage,
+      qaCount: entry.detail.qaCount,
+      transcriptVersion: entry.detail.transcriptVersion,
+      qaSourceVersion: entry.detail.qaSourceVersion,
+      transcriptStale: stale,
+      latestJob: entry.latestJob ? structuredClone(entry.latestJob) : null,
+    }
+  },
+
+  async retryJob(id: number): Promise<JobDispatchResponse> {
+    await delay()
+    const entry = findEntry(id)
+    const status = entry.detail.analysisStatus
+    const jobId = nextJobId++
+
+    let nextStatus: AnalysisStatus
+    if (status === 'TRANSCRIBE_FAILED') {
+      nextStatus = 'TRANSCODING'
+    } else if (status === 'PROOFREAD_FAILED') {
+      nextStatus = 'PROOFREADING'
+    } else if (status === 'EXTRACT_FAILED') {
+      nextStatus = 'EXTRACTING'
+    } else {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '当前状态不可重试', 409)
+    }
+
+    entry.detail.analysisStatus = nextStatus
+    entry.detail.lastErrorMessage = null
+    entry.latestJob = {
+      id: jobId,
+      jobType:
+        nextStatus === 'EXTRACTING'
+          ? 'EXTRACT_QA'
+          : nextStatus === 'PROOFREADING'
+            ? 'PROOFREAD_ONLY'
+            : 'TRANSCRIBE_AND_PROOFREAD',
+      status: 'RUNNING',
+      currentStage: nextStatus,
+      errorMessage: null,
+      startedAt: nowIso(),
+      finishedAt: null,
+    }
+
+    setTimeout(() => {
+      if (!store.includes(entry)) return
+      if (nextStatus === 'EXTRACTING') {
+        entry.detail.analysisStatus = 'COMPLETED'
+        entry.detail.qaSourceVersion = entry.detail.transcriptVersion
+        entry.detail.transcriptStale = false
+      } else {
+        entry.detail.analysisStatus = 'READY_FOR_EXTRACT'
+      }
+      if (entry.latestJob) {
+        entry.latestJob.status = 'SUCCEEDED'
+        entry.latestJob.finishedAt = nowIso()
+      }
+    }, 1500)
+
+    return { jobId, analysisStatus: nextStatus }
+  },
+
+  async skipProofread(id: number): Promise<{ analysisStatus: 'READY_FOR_EXTRACT' }> {
+    await delay()
+    const entry = findEntry(id)
+    if (entry.detail.analysisStatus !== 'PROOFREAD_FAILED') {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '仅校对失败状态支持跳过校对', 409)
+    }
+    entry.detail.analysisStatus = 'READY_FOR_EXTRACT'
+    entry.detail.lastErrorMessage = null
+    entry.detail.updatedAt = nowIso()
+    return { analysisStatus: 'READY_FOR_EXTRACT' }
+  },
+
+  async extractQa(id: number, confirmedOverwrite: boolean): Promise<JobDispatchResponse> {
+    await delay()
+    const entry = findEntry(id)
+    if (entry.detail.qaManuallyModified && !confirmedOverwrite) {
+      throw new ApiError(
+        ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED,
+        '当前面试已有人工复盘记录，重新提取将覆盖现有问答列表，请确认后重试。',
+        409
+      )
+    }
+    const jobId = nextJobId++
+    const inputVersion = entry.detail.transcriptVersion
+    entry.detail.analysisStatus = 'EXTRACTING'
+    entry.detail.lastErrorMessage = null
+    entry.latestJob = {
+      id: jobId,
+      jobType: 'EXTRACT_QA',
+      status: 'RUNNING',
+      currentStage: 'EXTRACTING',
+      errorMessage: null,
+      startedAt: nowIso(),
+      finishedAt: null,
+    }
+
+    // 模拟异步提取：期间旧问答保持可读，完成后原子替换
+    setTimeout(() => {
+      if (!store.includes(entry)) return
+      const generated: QaItem[] = []
+      for (let i = 0; i < entry.segments.length; i += 2) {
+        const qSeg = entry.segments[i]
+        const aSeg = entry.segments[i + 1] || qSeg
+        generated.push({
+          id: nextQaId++,
+          sortOrder: generated.length + 1,
+          category: i === 0 ? '场景设计' : '项目深挖',
+          question: qSeg.editedText.slice(0, 42) + (qSeg.editedText.length > 42 ? '…' : ''),
+          answerSummary: aSeg.editedText,
+          startSeqId: qSeg.seqId,
+          endSeqId: aSeg.seqId,
+          startMs: qSeg.startMs,
+          endMs: aSeg.endMs,
+          userNotes: '',
+          userReference: '',
+          isStarred: false,
+          masteryStatus: 'TODO',
+          source: 'AI',
+          updatedAt: nowIso(),
+        })
+      }
+      entry.qas = generated
+      entry.detail.qaCount = generated.length
+      entry.detail.qaSourceVersion = inputVersion
+      entry.detail.qaManuallyModified = false
+      entry.detail.transcriptStale = computeStale(entry.detail)
+      entry.detail.analysisStatus = 'COMPLETED'
+      entry.detail.updatedAt = nowIso()
+      if (entry.latestJob) {
+        entry.latestJob.status = 'SUCCEEDED'
+        entry.latestJob.finishedAt = nowIso()
+      }
+    }, 1600)
+
+    return { jobId, analysisStatus: 'EXTRACTING' }
+  },
+
+  async getTranscript(id: number): Promise<TranscriptResponse> {
+    await delay(120)
+    const entry = findEntry(id)
+    const stale = computeStale(entry.detail)
+    entry.detail.transcriptStale = stale
+    return {
+      speakerMapping: structuredClone(entry.detail.speakerMapping),
+      transcriptVersion: entry.detail.transcriptVersion,
+      qaSourceVersion: entry.detail.qaSourceVersion,
+      transcriptStale: stale,
+      segments: structuredClone(entry.segments),
+    }
+  },
+
+  async updateTranscript(
+    id: number,
+    payload: UpdateTranscriptPayload
+  ): Promise<UpdateTranscriptResponse> {
+    await delay()
+    const entry = findEntry(id)
+    let changed = false
+    let updatedCount = 0
+
+    if (payload.speakerMapping) {
+      const before = JSON.stringify(entry.detail.speakerMapping)
+      const after = JSON.stringify(payload.speakerMapping)
+      if (before !== after) {
+        entry.detail.speakerMapping = structuredClone(payload.speakerMapping)
+        changed = true
+      }
+    }
+
+    if (payload.updates && payload.updates.length > 0) {
+      for (const u of payload.updates) {
+        const seg = entry.segments.find((s) => s.seqId === u.seqId)
+        if (!seg) continue
+        let segChanged = false
+        if (u.speakerId !== undefined && u.speakerId !== seg.speakerId) {
+          seg.speakerId = u.speakerId
+          segChanged = true
+        }
+        if (u.editedText !== undefined && u.editedText !== seg.editedText) {
+          seg.editedText = u.editedText
+          segChanged = true
+        }
+        if (segChanged) {
+          seg.editSource = 'MANUAL'
+          changed = true
+          updatedCount++
+        }
+      }
+    }
+
+    if (changed) {
+      entry.detail.transcriptVersion += 1
+      entry.detail.updatedAt = nowIso()
+    }
+    const stale = computeStale(entry.detail)
+    entry.detail.transcriptStale = stale
+    return {
+      transcriptVersion: entry.detail.transcriptVersion,
+      qaSourceVersion: entry.detail.qaSourceVersion,
+      transcriptStale: stale,
+      updatedCount,
+    }
+  },
+
+  async listQas(id: number, query: ListQasQuery = {}): Promise<QaListResponse> {
+    await delay(100)
+    const entry = findEntry(id)
+    const filtered = entry.qas
+      .filter((q) => {
+        if (query.category && q.category !== query.category) return false
+        if (query.starredOnly && !q.isStarred) return false
+        if (query.masteryStatus && q.masteryStatus !== query.masteryStatus) return false
+        return true
+      })
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+
+    return {
+      items: structuredClone(filtered),
+      qaCount: entry.detail.qaCount,
+      qaManuallyModified: entry.detail.qaManuallyModified,
+    }
+  },
+
+  async createQa(id: number, payload: CreateQaPayload): Promise<QaItem> {
+    await delay()
+    const entry = findEntry(id)
+    const startSeg = payload.startSeqId
+      ? entry.segments.find((s) => s.seqId === payload.startSeqId)
+      : undefined
+    const endSeg = payload.endSeqId
+      ? entry.segments.find((s) => s.seqId === payload.endSeqId)
+      : undefined
+
+    const item: QaItem = {
+      id: nextQaId++,
+      sortOrder: entry.qas.length + 1,
+      category: payload.category,
+      question: payload.question,
+      answerSummary: payload.answerSummary || '',
+      startSeqId: payload.startSeqId ?? null,
+      endSeqId: payload.endSeqId ?? null,
+      startMs: startSeg?.startMs ?? null,
+      endMs: endSeg?.endMs ?? null,
+      userNotes: payload.userNotes || '',
+      userReference: payload.userReference || '',
+      isStarred: payload.isStarred ?? false,
+      masteryStatus: payload.masteryStatus || 'TODO',
+      source: 'MANUAL',
+      updatedAt: nowIso(),
+    }
+    entry.qas.push(item)
+    entry.detail.qaCount = entry.qas.length
+    entry.detail.qaManuallyModified = true
+    entry.detail.updatedAt = nowIso()
+    return structuredClone(item)
+  },
+
+  async updateQa(id: number, qaId: number, payload: UpdateQaPayload): Promise<QaItem> {
+    await delay(120)
+    const entry = findEntry(id)
+    const item = entry.qas.find((q) => q.id === qaId)
+    if (!item) throw new ApiError(ERROR_CODES.NOT_FOUND, '问答记录不存在', 404)
+    Object.assign(item, payload, { updatedAt: nowIso() })
+    entry.detail.qaManuallyModified = true
+    entry.detail.updatedAt = nowIso()
+    return structuredClone(item)
+  },
+
+  async deleteQa(id: number, qaId: number): Promise<{ deleted: true; qaCount: number }> {
+    await delay()
+    const entry = findEntry(id)
+    const idx = entry.qas.findIndex((q) => q.id === qaId)
+    if (idx === -1) throw new ApiError(ERROR_CODES.NOT_FOUND, '问答记录不存在', 404)
+    entry.qas.splice(idx, 1)
+    entry.detail.qaCount = entry.qas.length
+    entry.detail.qaManuallyModified = true
+    entry.detail.updatedAt = nowIso()
+    return { deleted: true, qaCount: entry.detail.qaCount }
+  },
+
+  async exportMarkdown(id: number): Promise<void> {
+    await delay(120)
+    const entry = findEntry(id)
+    const d = entry.detail
+    const lines: string[] = [
+      `# ${d.company} · ${d.position}（${d.roundName}）`,
+      '',
+      `- **面试时间**：${d.interviewTime.replace('T', ' ')}`,
+      `- **面试结果**：${d.resultStatus}`,
+      `- **问答总数**：${d.qaCount}`,
+      '',
+      '## 整场总结',
+      d.summaryNotes || '（暂无）',
+      '',
+      '## 结构化问答复盘',
+      '',
+    ]
+    for (const qa of entry.qas) {
+      lines.push(`### Q${qa.sortOrder}. ${qa.isStarred ? '★ ' : ''}[${qa.category}] ${qa.question}`)
+      lines.push(`- **掌握状态**：${qa.masteryStatus}`)
+      if (qa.answerSummary) lines.push(`- **原始回答要点**：${qa.answerSummary}`)
+      if (qa.userNotes) lines.push(`- **个人复盘笔记**：${qa.userNotes}`)
+      if (qa.userReference) {
+        lines.push('- **补充参考 / 代码**：')
+        lines.push('```text')
+        lines.push(qa.userReference)
+        lines.push('```')
+      }
+      lines.push('')
+    }
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown; charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${d.company}-${d.roundName}-复盘.md`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  },
+}
