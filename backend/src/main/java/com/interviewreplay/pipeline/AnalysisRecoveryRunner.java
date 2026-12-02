@@ -4,10 +4,13 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.service.InterviewCleanupService;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
@@ -31,19 +34,49 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
     private final PipelineStore store;
     private final ThreadPoolAnalysisDispatcher dispatcher;
     private final TransactionTemplate transactionTemplate;
+    private final ObjectProvider<InterviewCleanupService> cleanupServiceProvider;
 
     public AnalysisRecoveryRunner(
             PipelineStore store,
             ThreadPoolAnalysisDispatcher dispatcher,
             PlatformTransactionManager transactionManager) {
+        this(store, dispatcher, transactionManager, null);
+    }
+
+    @Autowired
+    public AnalysisRecoveryRunner(
+            PipelineStore store,
+            ThreadPoolAnalysisDispatcher dispatcher,
+            PlatformTransactionManager transactionManager,
+            ObjectProvider<InterviewCleanupService> cleanupServiceProvider) {
         this.store = store;
         this.dispatcher = dispatcher;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.cleanupServiceProvider = cleanupServiceProvider;
     }
 
     @Override
     public void run(ApplicationArguments args) {
         recoverIncompleteJobs();
+        retryPendingCleanups();
+    }
+
+    public void retryPendingCleanups() {
+        if (cleanupServiceProvider == null) {
+            return;
+        }
+        InterviewCleanupService cleanupService = cleanupServiceProvider.getIfAvailable();
+        if (cleanupService == null) {
+            return;
+        }
+        try {
+            int cleaned = cleanupService.retryPendingAndFailedCleanups();
+            if (cleaned > 0) {
+                log.info("Startup recovery completed {} pending/failed interview cleanup(s)", cleaned);
+            }
+        } catch (Exception ex) {
+            log.warn("Startup cleanup compensation failed: {}", ex.getMessage());
+        }
     }
 
     public void recoverIncompleteJobs() {
