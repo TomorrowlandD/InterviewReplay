@@ -1,0 +1,105 @@
+package com.interviewreplay.pipeline;
+
+import com.interviewreplay.common.AnalysisStatus;
+import com.interviewreplay.common.JobStage;
+import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.InterviewQa;
+import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.TranscriptSegment;
+import com.interviewreplay.integration.llm.TranscriptPatch;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * Persistence boundary for the analysis pipeline.
+ * Encapsulates CAS state transitions, deleted==0 write guards, and atomic replacements.
+ */
+public interface PipelineStore {
+
+    InterviewRecord findActiveInterview(Long interviewId);
+
+    InterviewRecord findInterviewById(Long interviewId);
+
+    boolean isInterviewDeleted(Long interviewId);
+
+    boolean casTransitionInterview(
+            Long interviewId,
+            AnalysisStatus expectedStatus,
+            AnalysisStatus targetStatus,
+            String lastErrorMessage,
+            boolean clearLastError);
+
+    boolean updateInterviewStatusIfNotDeleted(
+            Long interviewId,
+            AnalysisStatus targetStatus,
+            String lastErrorMessage,
+            boolean clearLastError);
+
+    boolean updateNormalizedAudioIfNotDeleted(
+            Long interviewId,
+            String normalizedAudioKey,
+            Long audioDurationMs);
+
+    void insertJob(AnalysisJob job);
+
+    AnalysisJob findJobById(Long jobId);
+
+    AnalysisJob findLatestJob(Long interviewId);
+
+    List<AnalysisJob> findIncompleteJobs();
+
+    boolean markJobRunning(Long jobId, JobStage stage, LocalDateTime startedAt);
+
+    boolean updateJobStage(Long jobId, JobStage stage);
+
+    boolean updateJobExternalTaskId(Long jobId, String externalTaskId);
+
+    boolean markJobSucceeded(Long jobId, Integer promptTokens, Integer completionTokens, LocalDateTime finishedAt);
+
+    boolean markJobFailed(Long jobId, String errorMessage, LocalDateTime finishedAt);
+
+    boolean markJobCancelled(Long jobId, LocalDateTime finishedAt);
+
+    List<TranscriptSegment> listTranscriptSegments(Long interviewId);
+
+    /**
+     * Atomically replaces transcript segments, initializes transcript_version = 1,
+     * and transitions interview status to PROOFREADING if interview is not deleted.
+     *
+     * @return true if committed; false if interview was deleted or job cancelled.
+     */
+    boolean saveTranscriptSegmentsIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            List<TranscriptSegment> segments);
+
+    /**
+     * Atomically applies AI proofread patches (skipping MANUAL segments), transitions interview
+     * to READY_FOR_EXTRACT, and marks job SUCCEEDED if interview is not deleted.
+     *
+     * @return true if committed; false if interview was deleted or job cancelled.
+     */
+    boolean applyProofreadPatchesIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            List<TranscriptPatch> patches,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt);
+
+    /**
+     * Atomically replaces all interview_qa rows for the interview, updates qa_count,
+     * qa_source_version, qa_manually_modified = false, analysis_status = COMPLETED,
+     * and marks job SUCCEEDED if interview is not deleted.
+     *
+     * @return true if committed; false if interview was deleted or job cancelled.
+     */
+    boolean atomicallyReplaceQasIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            int inputTranscriptVersion,
+            List<InterviewQa> newQas,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt);
+}
