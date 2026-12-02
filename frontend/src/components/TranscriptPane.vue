@@ -1,5 +1,8 @@
 <template>
-  <section class="flex h-full flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+  <section
+    class="flex h-full flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm"
+    @click="openMenuSeqId = null"
+  >
     <!-- 顶部栏 -->
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
       <div class="flex items-center gap-2">
@@ -40,6 +43,14 @@
           </el-button>
         </template>
         <template v-else>
+          <el-button
+            v-if="undoStack.length > 0"
+            size="small"
+            plain
+            @click="undoLastAction"
+          >
+            撤销 ({{ undoStack.length }})
+          </el-button>
           <el-button size="small" @click="cancelEditMode">取消</el-button>
           <el-button size="small" type="primary" :loading="saving" @click="confirmSave">
             确认保存
@@ -164,15 +175,15 @@
         </div>
       </template>
 
-      <!-- 编辑校对模式（轻量原生控件 + 显式合并/删除/恢复） -->
+      <!-- 编辑校对模式（悬停显示「合并到上一句」+ 更多菜单收纳「删除本句」） -->
       <template v-else>
         <div
           v-for="row in visibleDraftSegments"
           :key="row.seqId"
-          class="rounded-xl border p-3 space-y-2"
+          class="group relative rounded-xl border p-3 space-y-2 transition-colors"
           :class="
             row.status === 'ACTIVE'
-              ? 'border-slate-200 bg-slate-50/50'
+              ? 'border-slate-200 bg-slate-50/50 hover:border-slate-300'
               : 'border-dashed border-slate-300 bg-slate-100/70 opacity-75'
           "
           style="content-visibility: auto; contain-intrinsic-size: 112px"
@@ -209,33 +220,56 @@
               </span>
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5">
               <button
                 type="button"
-                class="cursor-pointer border-0 bg-transparent px-1 text-xs font-medium text-indigo-600 hover:underline"
+                class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-indigo-600 hover:underline"
                 @click="$emit('seek', row.startMs)"
               >
                 试听
               </button>
 
               <template v-if="row.status === 'ACTIVE'">
+                <!-- 主要操作：仅悬停时显示「合并到上一句」 -->
                 <button
                   v-if="findPrevActiveRow(row.seqId)"
                   type="button"
-                  class="cursor-pointer rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
-                  title="将本句内容合并到上一条有效句，并保留合并时间范围"
+                  class="cursor-pointer rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 opacity-0 transition-opacity hover:bg-indigo-100 group-hover:opacity-100 focus:opacity-100"
+                  title="合并到上一条有效句（支持顶部一键撤销）"
                   @click="mergeIntoPrevious(row)"
                 >
                   合并到上一句
                 </button>
-                <button
-                  type="button"
-                  class="cursor-pointer rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700 hover:bg-rose-100"
-                  title="逻辑删除本句（保留原始底稿，可随时恢复）"
-                  @click="deleteRow(row)"
-                >
-                  删除本句
-                </button>
+
+                <!-- 右上角更多操作菜单（收纳低频「删除本句」） -->
+                <div class="relative" @click.stop>
+                  <button
+                    type="button"
+                    class="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-transparent bg-transparent text-sm font-bold text-slate-400 transition hover:border-slate-200 hover:bg-white hover:text-slate-700"
+                    :class="
+                      openMenuSeqId === row.seqId
+                        ? 'opacity-100 border-slate-200 bg-white text-slate-700'
+                        : 'opacity-40 group-hover:opacity-100 focus:opacity-100'
+                    "
+                    title="更多操作"
+                    @click="toggleRowMenu(row.seqId)"
+                  >
+                    ⋯
+                  </button>
+
+                  <div
+                    v-if="openMenuSeqId === row.seqId"
+                    class="absolute right-0 top-7 z-20 w-28 rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      class="w-full cursor-pointer border-0 bg-transparent px-3 py-1.5 text-left text-xs font-medium text-rose-600 hover:bg-rose-50"
+                      @click="confirmDeleteRow(row)"
+                    >
+                      删除本句
+                    </button>
+                  </div>
+                </div>
               </template>
 
               <button
@@ -266,7 +300,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import type {
   SegmentStatus,
@@ -284,6 +318,16 @@ interface DraftRow {
   editedText: string
   status: SegmentStatus
   mergedIntoSeqId: number | null
+}
+
+interface UndoEntry {
+  label: string
+  snapshots: Array<{
+    seqId: number
+    editedText: string
+    status: SegmentStatus
+    mergedIntoSeqId: number | null
+  }>
 }
 
 const props = defineProps<{
@@ -311,8 +355,10 @@ const activeMatchIdx = ref(0)
 
 const editMode = ref(false)
 const showHiddenInEdit = ref(false)
+const openMenuSeqId = ref<number | null>(null)
 const draftMapping = reactive<Record<string, string>>({})
 const draftSegments = ref<DraftRow[]>([])
+const undoStack = ref<UndoEntry[]>([])
 
 function setRowRef(seqId: number, el: HTMLElement | null) {
   if (el) rowRefs.set(seqId, el)
@@ -420,12 +466,20 @@ function enterEditMode() {
     status: s.status || 'ACTIVE',
     mergedIntoSeqId: s.mergedIntoSeqId ?? null,
   }))
+  undoStack.value = []
+  openMenuSeqId.value = null
   showHiddenInEdit.value = false
   editMode.value = true
 }
 
 function cancelEditMode() {
+  openMenuSeqId.value = null
+  undoStack.value = []
   editMode.value = false
+}
+
+function toggleRowMenu(seqId: number) {
+  openMenuSeqId.value = openMenuSeqId.value === seqId ? null : seqId
 }
 
 const draftHiddenCount = computed(
@@ -447,9 +501,46 @@ function findPrevActiveRow(seqId: number): DraftRow | null {
   return null
 }
 
+function pushUndo(label: string, rows: DraftRow[]) {
+  undoStack.value.push({
+    label,
+    snapshots: rows.map((r) => ({
+      seqId: r.seqId,
+      editedText: r.editedText,
+      status: r.status,
+      mergedIntoSeqId: r.mergedIntoSeqId,
+    })),
+  })
+}
+
+function undoLastAction() {
+  const entry = undoStack.value.pop()
+  if (!entry) return
+  const draftMap = new Map<number, DraftRow>()
+  for (const r of draftSegments.value) {
+    draftMap.set(r.seqId, r)
+  }
+  for (const snap of entry.snapshots) {
+    const row = draftMap.get(snap.seqId)
+    if (row) {
+      row.editedText = snap.editedText
+      row.status = snap.status
+      row.mergedIntoSeqId = snap.mergedIntoSeqId
+    }
+  }
+  ElMessage.info(`已撤销：${entry.label}`)
+}
+
 function mergeIntoPrevious(row: DraftRow) {
   const target = findPrevActiveRow(row.seqId)
   if (!target) return
+  openMenuSeqId.value = null
+
+  const affectedChildren = draftSegments.value.filter(
+    (child) => child.status === 'MERGED' && child.mergedIntoSeqId === row.seqId
+  )
+  pushUndo(`合并 #${row.seqId} 到 #${target.seqId}`, [target, row, ...affectedChildren])
+
   const appendText = row.editedText.trim()
   if (appendText) {
     const base = target.editedText.trimEnd()
@@ -457,20 +548,36 @@ function mergeIntoPrevious(row: DraftRow) {
   }
   row.status = 'MERGED'
   row.mergedIntoSeqId = target.seqId
-  // 保持单跳合并关系：把原本合并到 row 的子句改指到 target
-  for (const child of draftSegments.value) {
-    if (child.status === 'MERGED' && child.mergedIntoSeqId === row.seqId) {
-      child.mergedIntoSeqId = target.seqId
-    }
+  for (const child of affectedChildren) {
+    child.mergedIntoSeqId = target.seqId
+  }
+  ElMessage.success(`已将 #${row.seqId} 合并到 #${target.seqId}（可点击顶部「撤销」）`)
+}
+
+async function confirmDeleteRow(row: DraftRow) {
+  openMenuSeqId.value = null
+  try {
+    await ElMessageBox.confirm(
+      `确认删除第 #${row.seqId} 句吗？删除后该句将从展示与 AI 问答提取中隐藏，底层仍保留原始底稿，可随时撤销或恢复。`,
+      '删除本句',
+      {
+        type: 'warning',
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      }
+    )
+    pushUndo(`删除 #${row.seqId}`, [row])
+    row.status = 'DELETED'
+    row.mergedIntoSeqId = null
+    ElMessage.success(`已删除 #${row.seqId}（可点击顶部「撤销」）`)
+  } catch {
+    // 用户取消
   }
 }
 
-function deleteRow(row: DraftRow) {
-  row.status = 'DELETED'
-  row.mergedIntoSeqId = null
-}
-
 function restoreRow(row: DraftRow) {
+  pushUndo(`恢复 #${row.seqId}`, [row])
   row.status = 'ACTIVE'
   row.mergedIntoSeqId = null
   row.editedText = row.rawText
@@ -509,6 +616,7 @@ const dirtySeqCount = computed(() => {
 })
 
 function confirmSave() {
+  openMenuSeqId.value = null
   const cleanedMapping: Record<string, string> = {}
   for (const [k, v] of Object.entries(draftMapping)) {
     if (v && v.trim()) cleanedMapping[k] = v.trim()
@@ -542,6 +650,7 @@ function confirmSave() {
     speakerMapping: cleanedMapping,
     updates,
   })
+  undoStack.value = []
   editMode.value = false
 }
 
