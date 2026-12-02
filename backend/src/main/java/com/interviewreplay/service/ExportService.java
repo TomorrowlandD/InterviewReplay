@@ -1,0 +1,183 @@
+package com.interviewreplay.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.interviewreplay.common.MasteryStatus;
+import com.interviewreplay.common.ResultStatus;
+import com.interviewreplay.entity.InterviewQa;
+import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.mapper.InterviewQaMapper;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import org.springframework.stereotype.Service;
+
+@Service
+public class ExportService {
+    private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    private final InterviewService interviewService;
+    private final InterviewQaMapper interviewQaMapper;
+
+    public ExportService(InterviewService interviewService, InterviewQaMapper interviewQaMapper) {
+        this.interviewService = interviewService;
+        this.interviewQaMapper = interviewQaMapper;
+    }
+
+    public record MarkdownExport(String filename, String content) {
+    }
+
+    public MarkdownExport exportMarkdown(Long interviewId) {
+        InterviewRecord record = interviewService.requireActiveInterview(interviewId);
+        List<InterviewQa> qas = interviewQaMapper.selectList(
+                Wrappers.<InterviewQa>lambdaQuery()
+                        .eq(InterviewQa::getInterviewId, interviewId)
+                        .orderByAsc(InterviewQa::getSortOrder)
+                        .orderByAsc(InterviewQa::getId));
+
+        String filename = buildFilename(record);
+        String content = renderMarkdown(record, qas);
+        return new MarkdownExport(filename, content);
+    }
+
+    private String buildFilename(InterviewRecord record) {
+        String raw = String.join("-",
+                sanitizeSegment(record.getCompany()),
+                sanitizeSegment(record.getPosition()),
+                sanitizeSegment(record.getRoundName()),
+                "面试复盘");
+        return raw + ".md";
+    }
+
+    private String sanitizeSegment(String value) {
+        if (value == null || value.isBlank()) {
+            return "未命名";
+        }
+        return value.trim().replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+    }
+
+    private String renderMarkdown(InterviewRecord record, List<InterviewQa> qas) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("---\n");
+        sb.append("company: ").append(yamlScalar(record.getCompany())).append('\n');
+        sb.append("position: ").append(yamlScalar(record.getPosition())).append('\n');
+        sb.append("round: ").append(yamlScalar(record.getRoundName())).append('\n');
+        if (record.getInterviewTime() != null) {
+            sb.append("interview_time: ").append(yamlScalar(record.getInterviewTime().format(DATE_TIME_FORMATTER))).append('\n');
+        }
+        sb.append("result: ").append(formatResultStatus(record.getResultStatus())).append('\n');
+        sb.append("qa_count: ").append(qas.size()).append('\n');
+        sb.append("tags:\n");
+        sb.append("  - 面试复盘\n");
+        sb.append("---\n\n");
+
+        sb.append("# ")
+                .append(record.getCompany())
+                .append(" - ")
+                .append(record.getPosition())
+                .append("（")
+                .append(record.getRoundName())
+                .append("）面试复盘\n\n");
+
+        sb.append("## 基本信息\n\n");
+        sb.append("- **公司**：").append(record.getCompany()).append('\n');
+        sb.append("- **岗位**：").append(record.getPosition()).append('\n');
+        sb.append("- **轮次**：").append(record.getRoundName()).append('\n');
+        if (record.getInterviewTime() != null) {
+            sb.append("- **面试时间**：").append(record.getInterviewTime().format(DATE_TIME_FORMATTER)).append('\n');
+        }
+        sb.append("- **面试结果**：").append(formatResultStatus(record.getResultStatus())).append('\n');
+        if (record.getAudioDurationMs() != null && record.getAudioDurationMs() > 0) {
+            sb.append("- **录音时长**：").append(formatDuration(record.getAudioDurationMs())).append('\n');
+        }
+        sb.append("- **问答总数**：").append(qas.size()).append("\n\n");
+
+        if (record.getSummaryNotes() != null && !record.getSummaryNotes().isBlank()) {
+            sb.append("## 整场面试总结\n\n");
+            sb.append(record.getSummaryNotes().trim()).append("\n\n");
+        }
+
+        sb.append("## 结构化问答复盘\n\n");
+        if (qas.isEmpty()) {
+            sb.append("> 暂无结构化问答记录。\n");
+            return sb.toString();
+        }
+
+        int index = 1;
+        for (InterviewQa qa : qas) {
+            sb.append("### ")
+                    .append(index++)
+                    .append(". ")
+                    .append(Boolean.TRUE.equals(qa.getIsStarred()) ? "⭐ " : "")
+                    .append(qa.getQuestion())
+                    .append("\n\n");
+
+            sb.append("- **分类**：").append(qa.getCategory() != null ? qa.getCategory().label() : "其他").append('\n');
+            sb.append("- **掌握状态**：").append(formatMasteryStatus(qa.getMasteryStatus())).append('\n');
+            if (qa.getStartMs() != null) {
+                sb.append("- **原声定位**：").append(formatTimeRange(qa.getStartMs(), qa.getEndMs())).append('\n');
+            }
+            sb.append('\n');
+
+            if (qa.getAnswerSummary() != null && !qa.getAnswerSummary().isBlank()) {
+                sb.append("**原始回答要点**\n\n");
+                sb.append(qa.getAnswerSummary().trim()).append("\n\n");
+            }
+            if (qa.getUserNotes() != null && !qa.getUserNotes().isBlank()) {
+                sb.append("**个人复盘笔记**\n\n");
+                sb.append(qa.getUserNotes().trim()).append("\n\n");
+            }
+            if (qa.getUserReference() != null && !qa.getUserReference().isBlank()) {
+                sb.append("**参考回答 / 代码补充**\n\n");
+                sb.append(qa.getUserReference().trim()).append("\n\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private String formatResultStatus(ResultStatus status) {
+        if (status == null) {
+            return "进行中";
+        }
+        return switch (status) {
+            case PENDING -> "进行中";
+            case PASSED -> "已通过";
+            case FAILED -> "未通过";
+        };
+    }
+
+    private String formatMasteryStatus(MasteryStatus status) {
+        if (status == null) {
+            return "待复盘";
+        }
+        return switch (status) {
+            case TODO -> "待复盘";
+            case ORGANIZED -> "已整理";
+            case MASTERED -> "已掌握";
+        };
+    }
+
+    private String formatTimeRange(Long startMs, Long endMs) {
+        if (endMs != null && endMs >= startMs) {
+            return formatDuration(startMs) + " - " + formatDuration(endMs);
+        }
+        return formatDuration(startMs);
+    }
+
+    private String formatDuration(long ms) {
+        long totalSeconds = Math.max(0L, ms / 1000L);
+        long hours = totalSeconds / 3600L;
+        long minutes = (totalSeconds % 3600L) / 60L;
+        long seconds = totalSeconds % 60L;
+        if (hours > 0) {
+            return String.format("%02d:%02d:%02d", hours, minutes, seconds);
+        }
+        return String.format("%02d:%02d", minutes, seconds);
+    }
+
+    private String yamlScalar(String value) {
+        if (value == null) {
+            return "\"\"";
+        }
+        String escaped = value.replace("\\", "\\\\").replace("\"", "\\\"");
+        return "\"" + escaped + "\"";
+    }
+}
