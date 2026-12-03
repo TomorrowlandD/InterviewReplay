@@ -29,6 +29,9 @@ frontend/dist/
 frontend/.vite/
 *.local
 
+# Personal study notes (local only)
+notes/
+
 # IDE & OS
 .idea/
 *.iml
