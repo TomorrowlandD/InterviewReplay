@@ -9,12 +9,8 @@
 <p>
   <img src="https://img.shields.io/badge/Java-21-ED8B00?style=flat" alt="Java 21" />
   <img src="https://img.shields.io/badge/Spring%20Boot-3.4.13-6DB33F?style=flat" alt="Spring Boot 3.4.13" />
-  <img src="https://img.shields.io/badge/MyBatis--Plus-3.5-2F80ED?style=flat" alt="MyBatis-Plus 3.5" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?style=flat" alt="Vue 3" />
-  <img src="https://img.shields.io/badge/MySQL-8.0-4479A1?style=flat" alt="MySQL 8" />
-  <img src="https://img.shields.io/badge/FFmpeg-Audio-007808?style=flat" alt="FFmpeg" />
-  <img src="https://img.shields.io/badge/Aliyun-OSS%20%2B%20Paraformer-FF6A00?style=flat" alt="Aliyun OSS + Paraformer" />
-  <img src="https://img.shields.io/badge/DeepSeek-LLM-1F2937?style=flat" alt="DeepSeek LLM" />
+  <img src="https://img.shields.io/badge/MySQL-8-4479A1?style=flat" alt="MySQL 8" />
   <img src="https://img.shields.io/badge/License-MIT-007EC6?style=flat" alt="License MIT" />
 </p>
 
