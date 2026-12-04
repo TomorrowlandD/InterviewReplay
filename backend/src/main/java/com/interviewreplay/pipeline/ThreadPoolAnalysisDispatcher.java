@@ -133,7 +133,7 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
             boolean requireOriginalAudio,
             boolean checkOverwriteConfirmation,
             boolean confirmedOverwrite) {
-        return transactionTemplate.execute(txStatus -> {
+        Long jobId = transactionTemplate.execute(txStatus -> {
             InterviewRecord record = store.findActiveInterview(interviewId);
             if (record == null) {
                 throw new BusinessException(ErrorCode.NOT_FOUND);
@@ -170,19 +170,25 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
             job.setCreatedAt(LocalDateTime.now());
             store.insertJob(job);
 
-            Long jobId = job.getId();
-            if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override
-                    public void afterCommit() {
+            return job.getId();
+        });
+
+        // Dispatch ONLY after the transaction has completed and released its JDBC connection.
+        // Calling submitToExecutor inside afterCommit() would still hold the HikariCP connection
+        // while handleRejectedExecution() opens a REQUIRES_NEW transaction, causing connection-pool deadlock.
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == TransactionSynchronization.STATUS_COMMITTED) {
                         submitToExecutor(jobId, interviewId, jobType, false);
                     }
-                });
-            } else {
-                submitToExecutor(jobId, interviewId, jobType, false);
-            }
-            return jobId;
-        });
+                }
+            });
+        } else {
+            submitToExecutor(jobId, interviewId, jobType, false);
+        }
+        return jobId;
     }
 
     private void submitToExecutor(Long jobId, Long interviewId, JobType jobType, boolean resumeAsrPolling) {

@@ -454,6 +454,40 @@ class AnalysisPipelineRegressionTest {
         verify(storageService).upload(anyString(), any(), anyLong(), eq("audio/mpeg"));
     }
 
+    /**
+     * Regression for HikariCP connection-pool starvation deadlock under burst rejection:
+     * Executor submission (and rejection fallback) must run AFTER the dispatch transaction
+     * has fully completed and released its JDBC connection (not inside afterCommit()).
+     */
+    @Test
+    void rejectedExecutionRunsAfterTransactionCompletionWithoutNestedConnectionHold() {
+        InterviewRecord record = newInterview(AnalysisStatus.READY_FOR_EXTRACT);
+        record.setTranscriptVersion(1);
+        store.saveInterview(record);
+        store.seedSegments(record.getId(), sampleSegments(record.getId()));
+
+        AtomicBoolean txActiveDuringSubmit = new AtomicBoolean(true);
+        AtomicBoolean syncActiveDuringSubmit = new AtomicBoolean(true);
+        Executor rejectingExecutor = task -> {
+            txActiveDuringSubmit.set(
+                    org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            syncActiveDuringSubmit.set(
+                    org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive());
+            throw new RejectedExecutionException("queue full");
+        };
+
+        ThreadPoolAnalysisDispatcher rejectingDispatcher = new ThreadPoolAnalysisDispatcher(
+                store, rejectingExecutor, stageOneExecutor, stageTwoExecutor, txManager);
+
+        Long jobId = rejectingDispatcher.dispatchExtractQa(record.getId(), true);
+
+        assertThat(txActiveDuringSubmit.get()).isFalse();
+        assertThat(syncActiveDuringSubmit.get()).isFalse();
+        assertThat(store.findJobById(jobId).getStatus()).isEqualTo(JobStatus.FAILED);
+        assertThat(store.findInterviewById(record.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.EXTRACT_FAILED);
+    }
+
     private static InterviewRecord newInterview(AnalysisStatus status) {
         InterviewRecord record = new InterviewRecord();
         record.setUserId(1L);
