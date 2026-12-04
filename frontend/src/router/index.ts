@@ -1,9 +1,11 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
 import InterviewListView from '@/views/InterviewListView.vue'
 import InterviewDetailView from '@/views/InterviewDetailView.vue'
 
+const useHashHistory = import.meta.env.VITE_USE_MOCK === 'true'
+
 const router = createRouter({
-  history: createWebHistory(),
+  history: useHashHistory ? createWebHashHistory() : createWebHistory(),
   routes: [
     {
       path: '/',

@@ -15,6 +15,17 @@
 
         <div class="flex items-center gap-3">
           <el-tooltip
+            v-if="staticDemoBuild"
+            content="当前为静态在线 Demo（内置脱敏面试样例与模拟音频），所有修改仅保留在本次浏览器会话中"
+            placement="bottom"
+          >
+            <el-tag type="warning" effect="light" round>
+              在线 Demo 模式
+            </el-tag>
+          </el-tooltip>
+
+          <el-tooltip
+            v-else
             content="开启后使用内置模拟数据（含可播放测试音频），无需启动后端即可体验全部交互"
             placement="bottom"
           >
@@ -230,7 +241,7 @@ import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Calendar, ChatDotSquare, Headset, Plus, Search, Timer } from '@element-plus/icons-vue'
-import { interviewApi, isDemoMode, setDemoMode } from '@/api/interviews'
+import { interviewApi, isDemoMode, isStaticDemoBuild, setDemoMode } from '@/api/interviews'
 import StatusBadge from '@/components/StatusBadge.vue'
 import CreateInterviewDialog from '@/components/CreateInterviewDialog.vue'
 import type { AnalysisStatus, InterviewSummary, ResultStatus } from '@/types/interview'
@@ -245,6 +256,7 @@ import {
 
 const router = useRouter()
 
+const staticDemoBuild = isStaticDemoBuild()
 const demoActive = ref(isDemoMode())
 const loading = ref(false)
 const loadError = ref<string | null>(null)
@@ -303,6 +315,7 @@ function handleSearch() {
 }
 
 function toggleDemoMode() {
+  if (staticDemoBuild) return
   demoActive.value = !demoActive.value
   setDemoMode(demoActive.value)
   ElMessage.info(demoActive.value ? '已切换到 Demo 模拟数据模式' : '已切换到真实后端模式')

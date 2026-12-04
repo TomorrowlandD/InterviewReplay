@@ -22,8 +22,12 @@ import type {
 
 const DEMO_STORAGE_KEY = 'interview_replay_demo_mode'
 
+export function isStaticDemoBuild(): boolean {
+  return import.meta.env.VITE_USE_MOCK === 'true'
+}
+
 export function isDemoMode(): boolean {
-  if (import.meta.env.VITE_USE_MOCK === 'true') return true
+  if (isStaticDemoBuild()) return true
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search)
     if (params.has('demo') && params.get('demo') !== 'false') {
