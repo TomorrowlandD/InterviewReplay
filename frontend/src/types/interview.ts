@@ -148,6 +148,43 @@ export interface JobDispatchResponse {
   analysisStatus: AnalysisStatus
 }
 
+export interface UploadedPartInfo {
+  partNumber: number
+  size: number
+  eTag: string
+}
+
+export interface MultipartInitPayload {
+  fileName: string
+  fileSize: number
+  fileMd5: string
+  contentType?: string
+}
+
+export interface MultipartInitResponse {
+  uploadId: string
+  objectKey: string
+  partSize: number
+  totalParts: number
+  resumed: boolean
+  expiresAt: string
+  uploadedParts: UploadedPartInfo[]
+}
+
+export interface SignPartsPayload {
+  partNumbers: number[]
+}
+
+export interface SignedPartUrl {
+  partNumber: number
+  url: string
+}
+
+export interface SignPartsResponse {
+  expiresAt: string
+  urls: SignedPartUrl[]
+}
+
 export interface TranscriptSegment {
   seqId: number
   startMs: number

@@ -6,7 +6,7 @@ import type {
 } from '@/types/interview'
 
 export const ALLOWED_AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.wav', '.aac', '.flac', '.ogg']
-export const MAX_AUDIO_SIZE_BYTES = 200 * 1024 * 1024
+export const MAX_AUDIO_SIZE_BYTES = 2 * 1024 * 1024 * 1024
 
 export function validateAudioFile(file: File): string | null {
   const lower = file.name.toLowerCase()
@@ -15,7 +15,7 @@ export function validateAudioFile(file: File): string | null {
     return `不支持的音频格式，仅支持 ${ALLOWED_AUDIO_EXTENSIONS.join(' / ')}`
   }
   if (file.size > MAX_AUDIO_SIZE_BYTES) {
-    return '录音文件不能超过 200MB'
+    return '录音文件不能超过 2GB'
   }
   return null
 }

@@ -76,7 +76,7 @@
               </button>
             </div>
             <p class="m-0 text-xs text-slate-400">
-              支持 .mp3 / .m4a / .wav / .aac / .flac / .ogg，单个文件不超过 200MB
+              支持 .mp3 / .m4a / .wav / .aac / .flac / .ogg，单个文件不超过 2GB（分片直传，支持断点续传）
             </p>
           </div>
 
@@ -106,14 +106,28 @@
                 :percentage="uploadPercent"
                 :stroke-width="8"
                 :show-text="false"
-                :striped="uploadPercent >= 100"
-                :striped-flow="uploadPercent >= 100"
+                :striped="uploadPhase === 'completing'"
+                :striped-flow="uploadPhase === 'completing'"
               />
               <div class="flex items-center justify-between text-[11px] text-indigo-700/80 tabular-nums">
                 <span>
                   {{ formatMb(uploadedBytes) }} / {{ formatMb(uploadTotalBytes || selectedFile.size) }} MB
+                  <template v-if="uploadPhase === 'uploading' && totalParts > 0">
+                    （已传 {{ uploadedParts }}/{{ totalParts }} 片{{ resumedUpload ? '，已续传' : '' }}）
+                  </template>
                 </span>
                 <span>上传期间已锁定弹窗，请勿关闭或刷新页面</span>
+              </div>
+            </div>
+
+            <!-- 上传中断提示，支持点击按钮断点续传 -->
+            <div
+              v-else-if="uploadInterruptedError"
+              class="rounded-lg border border-rose-200 bg-rose-50/80 px-3 py-2 text-xs text-rose-800 space-y-1"
+            >
+              <div class="font-medium">上传中断：{{ uploadInterruptedError }}</div>
+              <div class="text-[11px] text-rose-700/90">
+                已上传的分片已保存在云端，点击下方「继续上传（断点续传）」将仅补传剩余分片。
               </div>
             </div>
           </div>
@@ -146,9 +160,10 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
-import { interviewApi } from '@/api/interviews'
+import { interviewApi, isDemoMode } from '@/api/interviews'
 import type { ResultStatus } from '@/types/interview'
 import { validateAudioFile } from '@/utils/format'
+import { uploadAudioMultipart } from '@/utils/multipartUploader'
 
 const props = defineProps<{
   visible: boolean
@@ -163,10 +178,14 @@ const formRef = ref<FormInstance>()
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
 const submitting = ref(false)
-const uploadPhase = ref<'idle' | 'creating' | 'uploading'>('idle')
+const uploadPhase = ref<'idle' | 'creating' | 'hashing' | 'initializing' | 'uploading' | 'completing'>('idle')
 const uploadPercent = ref(0)
 const uploadedBytes = ref(0)
 const uploadTotalBytes = ref(0)
+const uploadedParts = ref(0)
+const totalParts = ref(0)
+const resumedUpload = ref(false)
+const uploadInterruptedError = ref<string | null>(null)
 const createdInterviewId = ref<number | null>(null)
 
 function formatMb(bytes: number): string {
@@ -177,8 +196,17 @@ const uploadStatusText = computed(() => {
   if (uploadPhase.value === 'creating') {
     return '正在创建面试档案...'
   }
-  if (uploadPercent.value >= 100) {
-    return '文件已传输至服务端，正在写入私有 OSS 并启动转码...'
+  if (uploadPhase.value === 'hashing') {
+    return '正在计算文件指纹（MD5）...'
+  }
+  if (uploadPhase.value === 'initializing') {
+    return '正在初始化分片上传会话...'
+  }
+  if (uploadPhase.value === 'completing') {
+    return '正在合并云端分片并启动异步转码...'
+  }
+  if (totalParts.value > 0) {
+    return `正在分片直传 OSS（已传 ${uploadedParts.value}/${totalParts.value} 片）...`
   }
   return '正在上传面试录音...'
 })
@@ -186,8 +214,13 @@ const uploadStatusText = computed(() => {
 const submitButtonText = computed(() => {
   if (submitting.value && selectedFile.value) {
     if (uploadPhase.value === 'creating') return '创建档案中...'
-    if (uploadPercent.value >= 100) return '正在写入 OSS...'
-    return `上传中 ${uploadPercent.value}%`
+    if (uploadPhase.value === 'hashing') return `计算指纹 ${uploadPercent.value}%`
+    if (uploadPhase.value === 'initializing') return '初始化会话...'
+    if (uploadPhase.value === 'completing') return '合并文件中...'
+    return `直传中 ${uploadPercent.value}%`
+  }
+  if (createdInterviewId.value !== null && selectedFile.value && uploadInterruptedError.value) {
+    return '继续上传（断点续传）'
   }
   return selectedFile.value ? '创建并上传解析' : '仅创建档案'
 })
@@ -246,6 +279,10 @@ watch(
       uploadPercent.value = 0
       uploadedBytes.value = 0
       uploadTotalBytes.value = 0
+      uploadedParts.value = 0
+      totalParts.value = 0
+      resumedUpload.value = false
+      uploadInterruptedError.value = null
       createdInterviewId.value = null
     }
   }
@@ -259,6 +296,7 @@ function acceptFile(file: File | undefined) {
     return
   }
   selectedFile.value = file
+  uploadInterruptedError.value = null
 }
 
 function handleFileChange(e: Event) {
@@ -274,6 +312,7 @@ function handleDrop(e: DragEvent) {
 function clearFile() {
   if (submitting.value) return
   selectedFile.value = null
+  uploadInterruptedError.value = null
 }
 
 function handleBeforeClose(done: () => void) {
@@ -295,10 +334,14 @@ async function handleSubmit() {
   if (!valid) return
 
   submitting.value = true
-  uploadPhase.value = 'creating'
+  uploadInterruptedError.value = null
+  uploadPhase.value = createdInterviewId.value === null ? 'creating' : 'hashing'
   uploadPercent.value = 0
   uploadedBytes.value = 0
   uploadTotalBytes.value = selectedFile.value?.size ?? 0
+  uploadedParts.value = 0
+  totalParts.value = 0
+  resumedUpload.value = false
   setUnloadGuard(Boolean(selectedFile.value))
 
   try {
@@ -316,22 +359,41 @@ async function handleSubmit() {
     }
 
     if (selectedFile.value) {
-      uploadPhase.value = 'uploading'
-      await interviewApi.uploadAudio(id, selectedFile.value, (progress) => {
-        uploadPercent.value = progress.percent
-        uploadedBytes.value = progress.loaded
-        uploadTotalBytes.value = progress.total
-      })
+      if (isDemoMode()) {
+        uploadPhase.value = 'uploading'
+        await interviewApi.uploadAudio(id, selectedFile.value, (progress) => {
+          uploadPercent.value = progress.percent
+          uploadedBytes.value = progress.loaded
+          uploadTotalBytes.value = progress.total
+        })
+      } else {
+        await uploadAudioMultipart(id, selectedFile.value, {
+          onProgress: (progress) => {
+            uploadPhase.value = progress.stage
+            uploadPercent.value = progress.percent
+            uploadedBytes.value = progress.loadedBytes
+            uploadTotalBytes.value = progress.totalBytes
+            uploadedParts.value = progress.uploadedParts
+            totalParts.value = progress.totalParts
+            resumedUpload.value = progress.resumed
+          },
+        })
+      }
       ElMessage.success('已创建档案并开始异步转码与转写')
     } else {
       ElMessage.success('面试档案已创建')
     }
 
     createdInterviewId.value = null
+    uploadInterruptedError.value = null
     emit('update:visible', false)
     emit('created', id)
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '创建失败')
+    const message = err instanceof Error ? err.message : '创建失败'
+    if (createdInterviewId.value !== null && selectedFile.value) {
+      uploadInterruptedError.value = message
+    }
+    ElMessage.error(message)
   } finally {
     submitting.value = false
     uploadPhase.value = 'idle'

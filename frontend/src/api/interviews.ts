@@ -10,9 +10,13 @@ import type {
   JobDispatchResponse,
   ListInterviewsQuery,
   ListQasQuery,
+  MultipartInitPayload,
+  MultipartInitResponse,
   PageResponse,
   QaItem,
   QaListResponse,
+  SignPartsPayload,
+  SignPartsResponse,
   TranscriptResponse,
   UpdateInterviewPayload,
   UpdateQaPayload,
@@ -99,6 +103,39 @@ export const interviewApi = {
       `/api/v1/interviews/${id}/audio`,
       formData,
       onProgress
+    )
+  },
+
+  initMultipartUpload(
+    id: number,
+    payload: MultipartInitPayload
+  ): Promise<MultipartInitResponse> {
+    return requestJson(`/api/v1/interviews/${id}/audio/multipart/init`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  signMultipartParts(
+    id: number,
+    uploadId: string,
+    payload: SignPartsPayload
+  ): Promise<SignPartsResponse> {
+    return requestJson(
+      `/api/v1/interviews/${id}/audio/multipart/${encodeURIComponent(uploadId)}/sign-parts`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    )
+  },
+
+  completeMultipartUpload(id: number, uploadId: string): Promise<JobDispatchResponse> {
+    return requestJson(
+      `/api/v1/interviews/${id}/audio/multipart/${encodeURIComponent(uploadId)}/complete`,
+      {
+        method: 'POST',
+      }
     )
   },
 
