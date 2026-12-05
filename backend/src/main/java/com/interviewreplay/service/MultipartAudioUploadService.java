@@ -297,6 +297,31 @@ public class MultipartAudioUploadService {
     }
 
     /**
+     * Scan and recover all upload sessions stuck in COMPLETING beyond completingTimeout.
+     */
+    public int recoverStuckCompletingSessions() {
+        Duration timeout = ossProperties.getCompletingTimeout() != null
+                ? ossProperties.getCompletingTimeout()
+                : Duration.ofMinutes(2);
+        LocalDateTime cutoff = LocalDateTime.now().minus(timeout);
+        List<AudioUploadSession> stuckSessions = sessionMapper.findStuckCompletingSessions(cutoff);
+        if (stuckSessions == null || stuckSessions.isEmpty()) {
+            return 0;
+        }
+        int recovered = 0;
+        for (AudioUploadSession session : stuckSessions) {
+            try {
+                recoverStuckCompletingSession(session);
+                recovered++;
+            } catch (Exception ex) {
+                log.warn("Failed to recover stuck COMPLETING upload session {}: {}",
+                        session.getUploadId(), ex.getMessage());
+            }
+        }
+        return recovered;
+    }
+
+    /**
      * Recover a session stuck in COMPLETING state beyond completingTimeout.
      *
      * @return true if the merged OSS object exists and session was compensated to COMPLETED;

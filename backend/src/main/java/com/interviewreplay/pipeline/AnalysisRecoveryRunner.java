@@ -5,6 +5,7 @@ import com.interviewreplay.common.JobStage;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.service.InterviewCleanupService;
+import com.interviewreplay.service.MultipartAudioUploadService;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.slf4j.Logger;
@@ -35,12 +36,13 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
     private final ThreadPoolAnalysisDispatcher dispatcher;
     private final TransactionTemplate transactionTemplate;
     private final ObjectProvider<InterviewCleanupService> cleanupServiceProvider;
+    private final ObjectProvider<MultipartAudioUploadService> multipartUploadServiceProvider;
 
     public AnalysisRecoveryRunner(
             PipelineStore store,
             ThreadPoolAnalysisDispatcher dispatcher,
             PlatformTransactionManager transactionManager) {
-        this(store, dispatcher, transactionManager, null);
+        this(store, dispatcher, transactionManager, null, null);
     }
 
     @Autowired
@@ -48,17 +50,38 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
             PipelineStore store,
             ThreadPoolAnalysisDispatcher dispatcher,
             PlatformTransactionManager transactionManager,
-            ObjectProvider<InterviewCleanupService> cleanupServiceProvider) {
+            ObjectProvider<InterviewCleanupService> cleanupServiceProvider,
+            ObjectProvider<MultipartAudioUploadService> multipartUploadServiceProvider) {
         this.store = store;
         this.dispatcher = dispatcher;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.cleanupServiceProvider = cleanupServiceProvider;
+        this.multipartUploadServiceProvider = multipartUploadServiceProvider;
     }
 
     @Override
     public void run(ApplicationArguments args) {
         recoverIncompleteJobs();
+        recoverStuckUploadSessions();
         retryPendingCleanups();
+    }
+
+    public void recoverStuckUploadSessions() {
+        if (multipartUploadServiceProvider == null) {
+            return;
+        }
+        MultipartAudioUploadService uploadService = multipartUploadServiceProvider.getIfAvailable();
+        if (uploadService == null) {
+            return;
+        }
+        try {
+            int recovered = uploadService.recoverStuckCompletingSessions();
+            if (recovered > 0) {
+                log.info("Startup recovery handled {} stuck COMPLETING upload session(s)", recovered);
+            }
+        } catch (Exception ex) {
+            log.warn("Startup stuck upload session recovery failed: {}", ex.getMessage());
+        }
     }
 
     public void retryPendingCleanups() {

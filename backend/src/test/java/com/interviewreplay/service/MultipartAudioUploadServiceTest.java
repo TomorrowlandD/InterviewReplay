@@ -12,6 +12,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.ErrorCode;
@@ -37,6 +39,8 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
@@ -57,6 +61,13 @@ class MultipartAudioUploadServiceTest {
     private AnalysisDispatcher analysisDispatcher;
     private OssProperties ossProperties;
     private MultipartAudioUploadService service;
+
+    @BeforeAll
+    static void initMybatisLambdaCache() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, InterviewRecord.class);
+        TableInfoHelper.initTableInfo(assistant, AnalysisJob.class);
+    }
 
     @BeforeEach
     void setUp() {
