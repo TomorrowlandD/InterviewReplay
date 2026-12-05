@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
+import java.util.stream.Collectors;
 
 @Service
 public class AliyunOssStorageService implements AudioStorageService {
@@ -177,7 +178,7 @@ public class AliyunOssStorageService implements AudioStorageService {
         List<PartETag> partETags = parts.stream()
                 .sorted(Comparator.comparingInt(UploadedPartInfo::partNumber))
                 .map(part -> new PartETag(part.partNumber(), part.eTag()))
-                .toList();
+                .collect(Collectors.toCollection(ArrayList::new));
         var request = new CompleteMultipartUploadRequest(
                 properties.getBucketName(), objectKey, uploadId, partETags);
         client().completeMultipartUpload(request);

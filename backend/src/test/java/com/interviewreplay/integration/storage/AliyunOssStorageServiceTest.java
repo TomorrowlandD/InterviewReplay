@@ -208,6 +208,8 @@ class AliyunOssStorageServiceTest {
         assertThat(req.getPartETags())
                 .extracting(PartETag::getPartNumber, PartETag::getETag)
                 .containsExactly(tuple(1, "etag-1"), tuple(2, "etag-2"));
+        assertThatCode(() -> req.getPartETags().sort(java.util.Comparator.comparingInt(PartETag::getPartNumber)))
+                .doesNotThrowAnyException();
     }
 
     @Test
