@@ -35,14 +35,18 @@ import com.interviewreplay.entity.dto.InterviewCreated;
 import com.interviewreplay.entity.dto.InterviewDeleted;
 import com.interviewreplay.entity.dto.InterviewDetail;
 import com.interviewreplay.entity.dto.JobAccepted;
+import com.interviewreplay.entity.dto.MultipartInitResponse;
 import com.interviewreplay.entity.dto.PageResult;
 import com.interviewreplay.entity.dto.QaDeleted;
 import com.interviewreplay.entity.dto.QaItem;
 import com.interviewreplay.entity.dto.QaList;
 import com.interviewreplay.entity.dto.SegmentView;
+import com.interviewreplay.entity.dto.SignPartsResponse;
+import com.interviewreplay.entity.dto.SignedPartUrl;
 import com.interviewreplay.entity.dto.TranscriptSaved;
 import com.interviewreplay.entity.dto.TranscriptView;
 import com.interviewreplay.integration.storage.PresignedUrlResult;
+import com.interviewreplay.integration.storage.UploadedPartInfo;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -84,6 +88,8 @@ class T3ControllersSliceTest {
     private InterviewService interviewService;
     @MockitoBean
     private AudioService audioService;
+    @MockitoBean
+    private MultipartAudioUploadService multipartAudioUploadService;
     @MockitoBean
     private TranscriptService transcriptService;
     @MockitoBean
@@ -167,6 +173,40 @@ class T3ControllersSliceTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.url").value("https://oss.example/signed.mp3"))
                 .andExpect(jsonPath("$.data.expiresAt").value("2026-12-02T19:30:00+08:00"));
+
+        when(multipartAudioUploadService.init(eq(42L), any())).thenReturn(new MultipartInitResponse(
+                "up-1", "interviews/42/original/a.mp3", 5242880, 2, true,
+                OffsetDateTime.parse("2026-12-06T17:00:00Z"),
+                List.of(new UploadedPartInfo(1, 5242880L, "etag-1"))));
+        mvc.perform(post("/api/v1/interviews/42/audio/multipart/init")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fileName": "a.mp3",
+                                  "fileSize": 6000000,
+                                  "fileMd5": "d41d8cd98f00b204e9800998ecf8427e",
+                                  "contentType": "audio/mpeg"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.uploadId").value("up-1"))
+                .andExpect(jsonPath("$.data.resumed").value(true));
+
+        when(multipartAudioUploadService.signParts(eq(42L), eq("up-1"), any())).thenReturn(new SignPartsResponse(
+                OffsetDateTime.parse("2026-12-05T17:15:00Z"),
+                List.of(new SignedPartUrl(2, "https://oss.example/part2"))));
+        mvc.perform(post("/api/v1/interviews/42/audio/multipart/up-1/sign-parts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"partNumbers\": [2]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.urls[0].partNumber").value(2));
+
+        when(multipartAudioUploadService.complete(42L, "up-1"))
+                .thenReturn(new JobAccepted(108L, AnalysisStatus.TRANSCODING));
+        mvc.perform(post("/api/v1/interviews/42/audio/multipart/up-1/complete"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.jobId").value(108))
+                .andExpect(jsonPath("$.data.analysisStatus").value("TRANSCODING"));
     }
 
     @Test

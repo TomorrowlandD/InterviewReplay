@@ -22,7 +22,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(BusinessException.class)
     ResponseEntity<Result<Void>> business(BusinessException ex) {
-        return error(ex.getErrorCode());
+        ErrorCode code = ex.getErrorCode();
+        String message = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : code.message();
+        return ResponseEntity.status(code.status()).body(new Result<>(code.code(), message, null));
     }
 
     @ExceptionHandler({BindException.class, HandlerMethodValidationException.class,
