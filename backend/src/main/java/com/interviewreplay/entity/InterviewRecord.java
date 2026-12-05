@@ -29,6 +29,7 @@ public class InterviewRecord {
     private String normalizedAudioKey;
     private Long audioDurationMs;
     private Long audioFileSize;
+    private String audioMd5;
     private AnalysisStatus analysisStatus;
     private String lastErrorMessage;
     @TableField(typeHandler = JacksonTypeHandler.class)

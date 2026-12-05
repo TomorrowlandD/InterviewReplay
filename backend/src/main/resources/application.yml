@@ -30,6 +30,11 @@ interview-replay:
     access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
     region: ${OSS_REGION:cn-beijing}
     signed-url-ttl: ${OSS_SIGNED_URL_TTL:30m}
+    part-size: ${OSS_PART_SIZE:5242880}
+    max-multipart-file-size: ${OSS_MAX_MULTIPART_FILE_SIZE:2147483648}
+    part-signed-url-ttl: ${OSS_PART_SIGNED_URL_TTL:15m}
+    session-ttl: ${OSS_SESSION_TTL:24h}
+    completing-timeout: ${OSS_COMPLETING_TIMEOUT:2m}
   dashscope:
     api-key: ${DASHSCOPE_API_KEY:}
     base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/api/v1}

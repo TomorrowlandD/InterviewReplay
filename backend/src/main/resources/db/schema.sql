@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS interview_record (
     normalized_audio_key    VARCHAR(512) NULL COMMENT '单声道 16kHz 规范化音频 OSS Object Key',
     audio_duration_ms       BIGINT       NULL COMMENT '音频总时长（毫秒）',
     audio_file_size         BIGINT       NULL COMMENT '原始音频字节大小',
+    audio_md5               VARCHAR(64)  NULL COMMENT '原始音频整文件 MD5 指纹',
 
     -- 流水线状态（方案一：半自动）
     analysis_status         VARCHAR(32)  NOT NULL DEFAULT 'PENDING'
@@ -114,3 +115,31 @@ CREATE TABLE IF NOT EXISTS interview_qa (
     INDEX idx_interview_order (interview_id, sort_order),
     INDEX idx_interview_filter (interview_id, mastery_status, is_starred)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='结构化问答复盘表';
+
+
+-- 5. 大文件分片上传会话表
+CREATE TABLE IF NOT EXISTS audio_upload_session (
+    id              BIGINT PRIMARY KEY AUTO_INCREMENT,
+    user_id         BIGINT       NOT NULL DEFAULT 1 COMMENT '用户 ID（MVP 固定 1）',
+    interview_id    BIGINT       NOT NULL COMMENT '关联 interview_record.id',
+    file_name       VARCHAR(255) NOT NULL COMMENT '原始文件名',
+    content_type    VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream' COMMENT 'MIME 类型',
+    file_md5        VARCHAR(64)  NOT NULL COMMENT '整文件 MD5（小写 32 位十六进制）',
+    file_size       BIGINT       NOT NULL COMMENT '原始文件总字节数',
+    part_size       INT          NOT NULL COMMENT '固定分片大小（字节，默认 5242880）',
+    total_parts     INT          NOT NULL COMMENT '预期总分片数',
+    object_key      VARCHAR(512) NOT NULL COMMENT 'OSS 目标 Object Key',
+    upload_id       VARCHAR(128) NOT NULL COMMENT 'OSS Multipart UploadId',
+    status          VARCHAR(32)  NOT NULL DEFAULT 'UPLOADING'
+                    COMMENT 'UPLOADING / COMPLETING / COMPLETED / ABORTED / EXPIRED',
+    active_flag     TINYINT      GENERATED ALWAYS AS (IF(status IN ('UPLOADING', 'COMPLETING'), 1, NULL)) STORED
+                    COMMENT '活跃态标识：仅 UPLOADING/COMPLETING 为 1，其余为 NULL，用于约束同档案单活跃会话',
+    expires_at      DATETIME     NOT NULL COMMENT '会话过期时间（默认创建后 24 小时）',
+    completed_at    DATETIME     NULL COMMENT '合并完成时间',
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_upload_id (upload_id),
+    UNIQUE KEY uk_active_interview (interview_id, active_flag),
+    INDEX idx_interview_status (interview_id, status),
+    INDEX idx_expires_status (status, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='大文件分片上传会话表';
