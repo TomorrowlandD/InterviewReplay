@@ -421,6 +421,84 @@ final class InMemoryPipelineStore implements PipelineStore {
     }
 
     @Override
+    public synchronized InterviewRecord findLatestReusableSource(
+            Long userId,
+            String audioMd5,
+            Long audioFileSize,
+            Long excludeInterviewId) {
+        if (userId == null
+                || audioMd5 == null
+                || audioMd5.isBlank()
+                || audioFileSize == null
+                || audioFileSize <= 0) {
+            return null;
+        }
+        return interviews.values().stream()
+                .filter(r -> !Boolean.TRUE.equals(r.getDeleted()))
+                .filter(r -> userId.equals(r.getUserId()))
+                .filter(r -> audioMd5.equals(r.getAudioMd5()))
+                .filter(r -> audioFileSize.equals(r.getAudioFileSize()))
+                .filter(r -> excludeInterviewId == null || !excludeInterviewId.equals(r.getId()))
+                .filter(r -> r.getAnalysisStatus() == AnalysisStatus.READY_FOR_EXTRACT
+                        || r.getAnalysisStatus() == AnalysisStatus.EXTRACTING
+                        || r.getAnalysisStatus() == AnalysisStatus.COMPLETED
+                        || r.getAnalysisStatus() == AnalysisStatus.EXTRACT_FAILED)
+                .filter(r -> r.getNormalizedAudioKey() != null && !r.getNormalizedAudioKey().isBlank())
+                .max(Comparator.comparing(InterviewRecord::getId))
+                .orElse(null);
+    }
+
+    @Override
+    public synchronized boolean saveReusedTranscriptAndCompleteIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments,
+            LocalDateTime finishedAt) {
+        InterviewRecord record = interviews.get(interviewId);
+        AnalysisJob job = jobs.get(jobId);
+        if (record == null || Boolean.TRUE.equals(record.getDeleted())
+                || job == null || job.getStatus() == JobStatus.CANCELLED) {
+            return false;
+        }
+        record.setNormalizedAudioKey(normalizedAudioKey);
+        if (audioDurationMs != null && audioDurationMs > 0) {
+            record.setAudioDurationMs(audioDurationMs);
+        }
+        record.setTranscriptVersion(1);
+        record.setAnalysisStatus(AnalysisStatus.READY_FOR_EXTRACT);
+        record.setLastErrorMessage(null);
+        seedSegments(interviewId, segments);
+        return markJobSucceeded(jobId, 0, 0, finishedAt);
+    }
+
+    @Override
+    public synchronized boolean saveReusedRawTranscriptForProofreadIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments) {
+        InterviewRecord record = interviews.get(interviewId);
+        AnalysisJob job = jobs.get(jobId);
+        if (record == null || Boolean.TRUE.equals(record.getDeleted())
+                || job == null || job.getStatus() == JobStatus.CANCELLED) {
+            return false;
+        }
+        record.setNormalizedAudioKey(normalizedAudioKey);
+        if (audioDurationMs != null && audioDurationMs > 0) {
+            record.setAudioDurationMs(audioDurationMs);
+        }
+        record.setTranscriptVersion(1);
+        record.setAnalysisStatus(AnalysisStatus.PROOFREADING);
+        record.setLastErrorMessage(null);
+        seedSegments(interviewId, segments);
+        job.setCurrentStage(JobStage.PROOFREADING);
+        return true;
+    }
+
+    @Override
     public synchronized boolean saveTranscriptSegmentsIfNotDeleted(
             Long interviewId,
             Long jobId,

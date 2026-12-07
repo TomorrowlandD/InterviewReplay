@@ -19,6 +19,7 @@ import com.interviewreplay.common.JobType;
 import com.interviewreplay.common.MqSendStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.mapper.AnalysisJobMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
@@ -34,6 +35,7 @@ class MyBatisPipelineStoreTest {
 
     private InterviewRecordMapper interviewRecordMapper;
     private AnalysisJobMapper analysisJobMapper;
+    private TranscriptSegmentMapper transcriptSegmentMapper;
     private MyBatisPipelineStore store;
 
     @BeforeAll
@@ -42,16 +44,18 @@ class MyBatisPipelineStoreTest {
         MapperBuilderAssistant assistant = new MapperBuilderAssistant(config, "");
         TableInfoHelper.initTableInfo(assistant, AnalysisJob.class);
         TableInfoHelper.initTableInfo(assistant, InterviewRecord.class);
+        TableInfoHelper.initTableInfo(assistant, TranscriptSegment.class);
     }
 
     @BeforeEach
     void setUp() {
         interviewRecordMapper = mock(InterviewRecordMapper.class);
         analysisJobMapper = mock(AnalysisJobMapper.class);
+        transcriptSegmentMapper = mock(TranscriptSegmentMapper.class);
         store = new MyBatisPipelineStore(
                 interviewRecordMapper,
                 analysisJobMapper,
-                mock(TranscriptSegmentMapper.class),
+                transcriptSegmentMapper,
                 mock(InterviewQaMapper.class));
     }
 
@@ -118,5 +122,56 @@ class MyBatisPipelineStoreTest {
                 5L, 200L, AnalysisStatus.EXTRACT_FAILED, "dlq exhausted");
 
         assertThat(updated).isTrue();
+    }
+
+    @Test
+    void findLatestReusableSourceReturnsNullWhenFingerprintInvalid() {
+        assertThat(store.findLatestReusableSource(null, "abc", 100L, 2L)).isNull();
+        assertThat(store.findLatestReusableSource(1L, " ", 100L, 2L)).isNull();
+        assertThat(store.findLatestReusableSource(1L, "abc", 0L, 2L)).isNull();
+        verify(interviewRecordMapper, never()).selectOne(any(LambdaQueryWrapper.class));
+    }
+
+    @Test
+    void findLatestReusableSourceDelegatesToMapperWhenFingerprintValid() {
+        InterviewRecord source = new InterviewRecord();
+        source.setId(10L);
+        source.setNormalizedAudioKey("interviews/10/normalized/a.mp3");
+        when(interviewRecordMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(source);
+
+        InterviewRecord found = store.findLatestReusableSource(1L, "d41d8cd98f00b204e9800998ecf8427e", 1024L, 11L);
+
+        assertThat(found).isSameAs(source);
+    }
+
+    @Test
+    void saveReusedTranscriptAndCompleteInsertsSegmentsAndMarksJobSucceeded() {
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
+        AnalysisJob job = new AnalysisJob();
+        job.setId(50L);
+        job.setStatus(JobStatus.RUNNING);
+        when(analysisJobMapper.selectById(50L)).thenReturn(job);
+        when(transcriptSegmentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+        when(analysisJobMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
+
+        TranscriptSegment seg = new TranscriptSegment();
+        seg.setInterviewId(20L);
+        seg.setSeqId(1);
+        boolean ok = store.saveReusedTranscriptAndCompleteIfNotDeleted(
+                20L, 50L, "interviews/20/normalized/copy.mp3", 120_000L, List.of(seg), LocalDateTime.now());
+
+        assertThat(ok).isTrue();
+        verify(transcriptSegmentMapper).insert(seg);
+    }
+
+    @Test
+    void saveReusedRawTranscriptForProofreadReturnsFalseWhenInterviewDeleted() {
+        when(interviewRecordMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(0);
+
+        boolean ok = store.saveReusedRawTranscriptForProofreadIfNotDeleted(
+                20L, 50L, "interviews/20/normalized/copy.mp3", 120_000L, List.of());
+
+        assertThat(ok).isFalse();
+        verify(transcriptSegmentMapper, never()).insert(any(TranscriptSegment.class));
     }
 }

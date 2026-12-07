@@ -201,6 +201,11 @@ public class AliyunOssStorageService implements AudioStorageService {
         return client().doesObjectExist(properties.getBucketName(), objectKey);
     }
 
+    @Override
+    public void copyObject(String sourceKey, String destinationKey) {
+        client().copyObject(properties.getBucketName(), sourceKey, properties.getBucketName(), destinationKey);
+    }
+
     @PreDestroy
     synchronized void close() {
         if (client != null) {

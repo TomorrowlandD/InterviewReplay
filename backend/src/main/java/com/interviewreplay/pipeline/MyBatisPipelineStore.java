@@ -30,6 +30,11 @@ public class MyBatisPipelineStore implements PipelineStore {
             AnalysisStatus.TRANSCRIBING,
             AnalysisStatus.PROOFREADING,
             AnalysisStatus.EXTRACTING);
+    private static final List<AnalysisStatus> REUSABLE_SOURCE_STATUSES = List.of(
+            AnalysisStatus.READY_FOR_EXTRACT,
+            AnalysisStatus.EXTRACTING,
+            AnalysisStatus.COMPLETED,
+            AnalysisStatus.EXTRACT_FAILED);
 
     private final InterviewRecordMapper interviewRecordMapper;
     private final AnalysisJobMapper analysisJobMapper;
@@ -313,6 +318,108 @@ public class MyBatisPipelineStore implements PipelineStore {
         return transcriptSegmentMapper.selectList(new LambdaQueryWrapper<TranscriptSegment>()
                 .eq(TranscriptSegment::getInterviewId, interviewId)
                 .orderByAsc(TranscriptSegment::getSeqId));
+    }
+
+    @Override
+    public InterviewRecord findLatestReusableSource(
+            Long userId,
+            String audioMd5,
+            Long audioFileSize,
+            Long excludeInterviewId) {
+        if (userId == null
+                || audioMd5 == null
+                || audioMd5.isBlank()
+                || audioFileSize == null
+                || audioFileSize <= 0) {
+            return null;
+        }
+        LambdaQueryWrapper<InterviewRecord> wrapper = new LambdaQueryWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getUserId, userId)
+                .eq(InterviewRecord::getAudioMd5, audioMd5)
+                .eq(InterviewRecord::getAudioFileSize, audioFileSize)
+                .eq(InterviewRecord::getDeleted, false)
+                .in(InterviewRecord::getAnalysisStatus, REUSABLE_SOURCE_STATUSES)
+                .isNotNull(InterviewRecord::getNormalizedAudioKey)
+                .ne(InterviewRecord::getNormalizedAudioKey, "")
+                .orderByDesc(InterviewRecord::getId)
+                .last("LIMIT 1");
+        if (excludeInterviewId != null) {
+            wrapper.ne(InterviewRecord::getId, excludeInterviewId);
+        }
+        return interviewRecordMapper.selectOne(wrapper);
+    }
+
+    @Override
+    public boolean saveReusedTranscriptAndCompleteIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments,
+            LocalDateTime finishedAt) {
+        LambdaUpdateWrapper<InterviewRecord> wrapper = new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, interviewId)
+                .eq(InterviewRecord::getDeleted, false)
+                .set(InterviewRecord::getNormalizedAudioKey, normalizedAudioKey)
+                .set(InterviewRecord::getTranscriptVersion, 1)
+                .set(InterviewRecord::getAnalysisStatus, AnalysisStatus.READY_FOR_EXTRACT)
+                .set(InterviewRecord::getLastErrorMessage, null);
+        if (audioDurationMs != null && audioDurationMs > 0) {
+            wrapper.set(InterviewRecord::getAudioDurationMs, audioDurationMs);
+        }
+        int updated = interviewRecordMapper.update(null, wrapper);
+        if (updated != 1) {
+            return false;
+        }
+        if (isJobCancelled(jobId)) {
+            return false;
+        }
+        replaceTranscriptSegments(interviewId, segments);
+        return markJobSucceeded(jobId, 0, 0, finishedAt);
+    }
+
+    @Override
+    public boolean saveReusedRawTranscriptForProofreadIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments) {
+        LambdaUpdateWrapper<InterviewRecord> wrapper = new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, interviewId)
+                .eq(InterviewRecord::getDeleted, false)
+                .set(InterviewRecord::getNormalizedAudioKey, normalizedAudioKey)
+                .set(InterviewRecord::getTranscriptVersion, 1)
+                .set(InterviewRecord::getAnalysisStatus, AnalysisStatus.PROOFREADING)
+                .set(InterviewRecord::getLastErrorMessage, null);
+        if (audioDurationMs != null && audioDurationMs > 0) {
+            wrapper.set(InterviewRecord::getAudioDurationMs, audioDurationMs);
+        }
+        int updated = interviewRecordMapper.update(null, wrapper);
+        if (updated != 1) {
+            return false;
+        }
+        if (isJobCancelled(jobId)) {
+            return false;
+        }
+        replaceTranscriptSegments(interviewId, segments);
+        updateJobStage(jobId, JobStage.PROOFREADING);
+        return true;
+    }
+
+    private void replaceTranscriptSegments(Long interviewId, List<TranscriptSegment> segments) {
+        List<Long> existingSegmentIds = transcriptSegmentMapper.selectList(new LambdaQueryWrapper<TranscriptSegment>()
+                        .select(TranscriptSegment::getId)
+                        .eq(TranscriptSegment::getInterviewId, interviewId))
+                .stream()
+                .map(TranscriptSegment::getId)
+                .toList();
+        if (!existingSegmentIds.isEmpty()) {
+            transcriptSegmentMapper.deleteByIds(existingSegmentIds);
+        }
+        for (TranscriptSegment segment : segments) {
+            transcriptSegmentMapper.insert(segment);
+        }
     }
 
     @Override

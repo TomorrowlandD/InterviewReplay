@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS interview_record (
     updated_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_user_time (user_id, interview_time DESC),
     INDEX idx_user_status (user_id, analysis_status),
-    INDEX idx_cleanup (deleted, cleanup_status)
+    INDEX idx_cleanup (deleted, cleanup_status),
+    INDEX idx_user_audio_dedup (user_id, audio_md5, audio_file_size, deleted, id DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='面试场次档案表';
 
 

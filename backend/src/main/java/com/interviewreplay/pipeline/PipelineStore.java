@@ -81,6 +81,41 @@ public interface PipelineStore {
     List<TranscriptSegment> listTranscriptSegments(Long interviewId);
 
     /**
+     * Finds the latest non-deleted interview belonging to the same user with matching audio fingerprint
+     * whose Stage 1 artifacts (normalized audio + transcript) are complete and eligible for reuse.
+     */
+    InterviewRecord findLatestReusableSource(
+            Long userId,
+            String audioMd5,
+            Long audioFileSize,
+            Long excludeInterviewId);
+
+    /**
+     * Atomically binds copied normalized audio, saves deep-copied transcript segments, initializes
+     * transcript_version = 1, transitions interview to READY_FOR_EXTRACT, and marks job SUCCEEDED
+     * if interview is not deleted and job is not cancelled.
+     */
+    boolean saveReusedTranscriptAndCompleteIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments,
+            LocalDateTime finishedAt);
+
+    /**
+     * Atomically binds copied normalized audio, saves restored RAW transcript segments, initializes
+     * transcript_version = 1, transitions interview to PROOFREADING, and advances job stage to
+     * PROOFREADING if interview is not deleted and job is not cancelled.
+     */
+    boolean saveReusedRawTranscriptForProofreadIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments);
+
+    /**
      * Atomically replaces transcript segments, initializes transcript_version = 1,
      * and transitions interview status to PROOFREADING if interview is not deleted.
      *

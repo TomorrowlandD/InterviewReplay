@@ -26,4 +26,6 @@ public interface AudioStorageService {
     void abortMultipartUpload(String objectKey, String uploadId);
 
     boolean doesObjectExist(String objectKey);
+
+    void copyObject(String sourceKey, String destinationKey);
 }

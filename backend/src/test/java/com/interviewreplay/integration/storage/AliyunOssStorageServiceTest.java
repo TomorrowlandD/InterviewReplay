@@ -230,4 +230,14 @@ class AliyunOssStorageServiceTest {
         when(oss.doesObjectExist("test-bucket", "interviews/1/original/a.mp3")).thenReturn(true);
         assertThat(storage.doesObjectExist("interviews/1/original/a.mp3")).isTrue();
     }
+
+    @Test
+    void copiesObjectWithinSameBucket() {
+        storage.copyObject("interviews/1/normalized/src.mp3", "interviews/2/normalized/dst.mp3");
+        verify(oss).copyObject(
+                "test-bucket",
+                "interviews/1/normalized/src.mp3",
+                "test-bucket",
+                "interviews/2/normalized/dst.mp3");
+    }
 }
