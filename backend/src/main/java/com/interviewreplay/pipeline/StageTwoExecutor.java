@@ -53,6 +53,10 @@ public class StageTwoExecutor {
     }
 
     public void executeExtractQa(Long jobId) {
+        executeExtractQa(jobId, false);
+    }
+
+    public void executeExtractQa(Long jobId, boolean rethrowRetryable) {
         AnalysisJob job = store.findJobById(jobId);
         if (job == null || job.getStatus() == JobStatus.CANCELLED) {
             return;
@@ -114,6 +118,12 @@ public class StageTwoExecutor {
                 store.markJobCancelled(jobId, LocalDateTime.now());
             }
         } catch (Exception ex) {
+            if (rethrowRetryable && PipelineExceptionClassifier.isRetryable(ex)) {
+                if (ex instanceof RetryablePipelineException retryable) {
+                    throw retryable;
+                }
+                throw new RetryablePipelineException(sanitizeErrorMessage(ex), ex);
+            }
             handleFailure(interviewId, jobId, ex);
         }
     }

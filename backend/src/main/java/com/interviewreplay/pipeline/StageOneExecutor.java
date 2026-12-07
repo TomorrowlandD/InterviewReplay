@@ -89,6 +89,10 @@ public class StageOneExecutor {
     }
 
     public void executeTranscribeAndProofread(Long jobId) {
+        executeTranscribeAndProofread(jobId, false);
+    }
+
+    public void executeTranscribeAndProofread(Long jobId, boolean rethrowRetryable) {
         AnalysisJob job = store.findJobById(jobId);
         if (job == null || job.getStatus() == JobStatus.CANCELLED) {
             return;
@@ -112,7 +116,7 @@ public class StageOneExecutor {
 
             // 2. ASR Transcription (submit + poll + persist segments)
             activeStage = JobStage.TRANSCRIBING;
-            boolean transcriptSaved = runTranscribeStage(interviewId, jobId, normalizedKey, null);
+            boolean transcriptSaved = runTranscribeStage(interviewId, jobId, normalizedKey, job.getExternalTaskId());
             if (!transcriptSaved) {
                 return; // cancelled due to deletion
             }
@@ -121,6 +125,9 @@ public class StageOneExecutor {
             activeStage = JobStage.PROOFREADING;
             runProofreadStage(interviewId, jobId);
         } catch (Exception ex) {
+            if (rethrowRetryable && PipelineExceptionClassifier.isRetryable(ex)) {
+                throw wrapRetryable(ex);
+            }
             handleFailure(interviewId, jobId, activeStage, ex);
         }
     }
@@ -129,6 +136,10 @@ public class StageOneExecutor {
      * Resumes ASR polling for a job recovered on startup that already persisted external_task_id.
      */
     public void executeResumeAsrPolling(Long jobId) {
+        executeResumeAsrPolling(jobId, false);
+    }
+
+    public void executeResumeAsrPolling(Long jobId, boolean rethrowRetryable) {
         AnalysisJob job = store.findJobById(jobId);
         if (job == null || job.getStatus() == JobStatus.CANCELLED) {
             return;
@@ -158,11 +169,18 @@ public class StageOneExecutor {
             activeStage = JobStage.PROOFREADING;
             runProofreadStage(interviewId, jobId);
         } catch (Exception ex) {
+            if (rethrowRetryable && PipelineExceptionClassifier.isRetryable(ex)) {
+                throw wrapRetryable(ex);
+            }
             handleFailure(interviewId, jobId, activeStage, ex);
         }
     }
 
     public void executeProofreadOnly(Long jobId) {
+        executeProofreadOnly(jobId, false);
+    }
+
+    public void executeProofreadOnly(Long jobId, boolean rethrowRetryable) {
         AnalysisJob job = store.findJobById(jobId);
         if (job == null || job.getStatus() == JobStatus.CANCELLED) {
             return;
@@ -178,8 +196,18 @@ public class StageOneExecutor {
             }
             runProofreadStage(interviewId, jobId);
         } catch (Exception ex) {
+            if (rethrowRetryable && PipelineExceptionClassifier.isRetryable(ex)) {
+                throw wrapRetryable(ex);
+            }
             handleFailure(interviewId, jobId, JobStage.PROOFREADING, ex);
         }
+    }
+
+    private static RetryablePipelineException wrapRetryable(Exception ex) {
+        if (ex instanceof RetryablePipelineException retryable) {
+            return retryable;
+        }
+        return new RetryablePipelineException(sanitizeErrorMessage(ex), ex);
     }
 
     private String runTranscodeStage(Long interviewId, Long jobId) throws IOException {
