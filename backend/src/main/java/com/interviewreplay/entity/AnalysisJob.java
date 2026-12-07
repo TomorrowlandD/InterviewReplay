@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
+import com.interviewreplay.common.MqSendStatus;
 import java.time.LocalDateTime;
 import lombok.Getter;
 import lombok.Setter;
@@ -25,6 +26,10 @@ public class AnalysisJob {
     private Integer promptTokens;
     private Integer completionTokens;
     private String errorMessage;
+    private MqSendStatus mqSendStatus;
+    private String mqMsgId;
+    private Integer mqSendRetryCount;
+    private LocalDateTime mqLastSendAt;
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
     private LocalDateTime createdAt;

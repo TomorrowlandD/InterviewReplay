@@ -6,6 +6,7 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
+import com.interviewreplay.common.MqSendStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
@@ -24,6 +25,11 @@ public class MyBatisPipelineStore implements PipelineStore {
 
     private static final int MAX_ERROR_LENGTH = 1024;
     private static final List<JobStatus> INCOMPLETE_STATUSES = List.of(JobStatus.QUEUED, JobStatus.RUNNING);
+    private static final List<AnalysisStatus> IN_PROGRESS_INTERVIEW_STATUSES = List.of(
+            AnalysisStatus.TRANSCODING,
+            AnalysisStatus.TRANSCRIBING,
+            AnalysisStatus.PROOFREADING,
+            AnalysisStatus.EXTRACTING);
 
     private final InterviewRecordMapper interviewRecordMapper;
     private final AnalysisJobMapper analysisJobMapper;
@@ -151,6 +157,99 @@ public class MyBatisPipelineStore implements PipelineStore {
             wrapper.set(AnalysisJob::getStartedAt, startedAt);
         }
         return analysisJobMapper.update(null, wrapper) == 1;
+    }
+
+    @Override
+    public boolean claimQueuedJob(Long jobId, JobStage stage, LocalDateTime startedAt) {
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .set(AnalysisJob::getStatus, JobStatus.RUNNING);
+        if (stage != null) {
+            wrapper.set(AnalysisJob::getCurrentStage, stage);
+        }
+        if (startedAt != null) {
+            wrapper.set(AnalysisJob::getStartedAt, startedAt);
+        }
+        return analysisJobMapper.update(null, wrapper) == 1;
+    }
+
+    @Override
+    public boolean releaseRunningJobToQueued(Long jobId, String errorMessage) {
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                .set(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .set(AnalysisJob::getErrorMessage, truncate(errorMessage));
+        return analysisJobMapper.update(null, wrapper) == 1;
+    }
+
+    @Override
+    public boolean markJobMqSent(Long jobId, String msgId, LocalDateTime sentAt) {
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
+                .set(AnalysisJob::getMqSendStatus, MqSendStatus.SENT)
+                .set(AnalysisJob::getMqMsgId, msgId)
+                .set(AnalysisJob::getMqLastSendAt, sentAt != null ? sentAt : LocalDateTime.now());
+        return analysisJobMapper.update(null, wrapper) == 1;
+    }
+
+    @Override
+    public boolean recordJobMqSendAttempt(Long jobId, LocalDateTime attemptedAt) {
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
+                .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .setSql("mq_send_retry_count = mq_send_retry_count + 1")
+                .set(AnalysisJob::getMqLastSendAt, attemptedAt != null ? attemptedAt : LocalDateTime.now());
+        return analysisJobMapper.update(null, wrapper) == 1;
+    }
+
+    @Override
+    public boolean markJobMqSendFailed(Long jobId, String errorMessage, LocalDateTime failedAt) {
+        LocalDateTime ts = failedAt != null ? failedAt : LocalDateTime.now();
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
+                .in(AnalysisJob::getStatus, INCOMPLETE_STATUSES)
+                .set(AnalysisJob::getMqSendStatus, MqSendStatus.FAILED)
+                .set(AnalysisJob::getMqLastSendAt, ts)
+                .set(AnalysisJob::getStatus, JobStatus.FAILED)
+                .set(AnalysisJob::getErrorMessage, truncate(errorMessage))
+                .set(AnalysisJob::getFinishedAt, ts);
+        return analysisJobMapper.update(null, wrapper) == 1;
+    }
+
+    @Override
+    public List<AnalysisJob> findPendingMqJobsCreatedBefore(LocalDateTime cutoff, int limit) {
+        int safeLimit = Math.max(1, limit);
+        return analysisJobMapper.selectList(new LambdaQueryWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
+                .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .le(AnalysisJob::getCreatedAt, cutoff)
+                .orderByAsc(AnalysisJob::getCreatedAt)
+                .orderByAsc(AnalysisJob::getId)
+                .last("LIMIT " + safeLimit));
+    }
+
+    @Override
+    public boolean markInterviewFailedIfLatestJob(
+            Long interviewId,
+            Long jobId,
+            AnalysisStatus failedStatus,
+            String errorMessage) {
+        AnalysisJob latest = findLatestJob(interviewId);
+        if (latest == null || !jobId.equals(latest.getId())) {
+            return false;
+        }
+        LambdaUpdateWrapper<InterviewRecord> wrapper = new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, interviewId)
+                .eq(InterviewRecord::getDeleted, false)
+                .in(InterviewRecord::getAnalysisStatus, IN_PROGRESS_INTERVIEW_STATUSES)
+                .set(InterviewRecord::getAnalysisStatus, failedStatus)
+                .set(InterviewRecord::getLastErrorMessage, truncate(errorMessage));
+        return interviewRecordMapper.update(null, wrapper) == 1;
     }
 
     @Override

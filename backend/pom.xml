@@ -13,6 +13,7 @@
     <properties>
         <java.version>21</java.version>
         <mybatis-plus.version>3.5.10.1</mybatis-plus.version>
+        <rocketmq-spring.version>2.3.4</rocketmq-spring.version>
         <excluded.test.tags>manual-oss</excluded.test.tags>
     </properties>
     <dependencies>
@@ -49,6 +50,11 @@
                     <artifactId>commons-logging</artifactId>
                 </exclusion>
             </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.rocketmq</groupId>
+            <artifactId>rocketmq-spring-boot-starter</artifactId>
+            <version>${rocketmq-spring.version}</version>
         </dependency>
         <dependency>
             <groupId>org.projectlombok</groupId>

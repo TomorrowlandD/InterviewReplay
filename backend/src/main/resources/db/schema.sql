@@ -55,12 +55,17 @@ CREATE TABLE IF NOT EXISTS analysis_job (
     prompt_tokens             INT          NULL COMMENT 'LLM 输入 Token 数',
     completion_tokens         INT          NULL COMMENT 'LLM 输出 Token 数',
     error_message             TEXT         NULL COMMENT '失败详情',
+    mq_send_status            VARCHAR(16)  NOT NULL DEFAULT 'SENT' COMMENT 'MQ 投递状态：PENDING / SENT / FAILED',
+    mq_msg_id                 VARCHAR(128) NULL COMMENT 'RocketMQ 消息 ID',
+    mq_send_retry_count       INT          NOT NULL DEFAULT 0 COMMENT '生产端补发次数',
+    mq_last_send_at           DATETIME(3)  NULL COMMENT '最近一次尝试投递时间',
     started_at                DATETIME     NULL,
     finished_at               DATETIME     NULL,
     created_at                DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at                DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_interview_created (interview_id, created_at DESC),
-    INDEX idx_status (status)
+    INDEX idx_status (status),
+    INDEX idx_mq_compensate (mq_send_status, status, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='异步解析任务记录表';
 
 

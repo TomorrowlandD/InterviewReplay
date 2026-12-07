@@ -4,6 +4,7 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
+import com.interviewreplay.common.MqSendStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
@@ -195,6 +196,12 @@ final class InMemoryPipelineStore implements PipelineStore {
         if (job.getCreatedAt() == null) {
             job.setCreatedAt(LocalDateTime.now());
         }
+        if (job.getMqSendStatus() == null) {
+            job.setMqSendStatus(MqSendStatus.SENT);
+        }
+        if (job.getMqSendRetryCount() == null) {
+            job.setMqSendRetryCount(0);
+        }
         jobs.put(job.getId(), job);
     }
 
@@ -230,6 +237,114 @@ final class InMemoryPipelineStore implements PipelineStore {
         if (startedAt != null) {
             job.setStartedAt(startedAt);
         }
+        return true;
+    }
+
+    @Override
+    public synchronized boolean claimQueuedJob(Long jobId, JobStage stage, LocalDateTime startedAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null || job.getStatus() != JobStatus.QUEUED) {
+            return false;
+        }
+        job.setStatus(JobStatus.RUNNING);
+        if (stage != null) {
+            job.setCurrentStage(stage);
+        }
+        if (startedAt != null) {
+            job.setStartedAt(startedAt);
+        }
+        return true;
+    }
+
+    @Override
+    public synchronized boolean releaseRunningJobToQueued(Long jobId, String errorMessage) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null || job.getStatus() != JobStatus.RUNNING) {
+            return false;
+        }
+        job.setStatus(JobStatus.QUEUED);
+        job.setErrorMessage(errorMessage);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markJobMqSent(Long jobId, String msgId, LocalDateTime sentAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null || job.getMqSendStatus() != MqSendStatus.PENDING) {
+            return false;
+        }
+        job.setMqSendStatus(MqSendStatus.SENT);
+        job.setMqMsgId(msgId);
+        job.setMqLastSendAt(sentAt != null ? sentAt : LocalDateTime.now());
+        return true;
+    }
+
+    @Override
+    public synchronized boolean recordJobMqSendAttempt(Long jobId, LocalDateTime attemptedAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null
+                || job.getMqSendStatus() != MqSendStatus.PENDING
+                || job.getStatus() != JobStatus.QUEUED) {
+            return false;
+        }
+        int current = job.getMqSendRetryCount() != null ? job.getMqSendRetryCount() : 0;
+        job.setMqSendRetryCount(current + 1);
+        job.setMqLastSendAt(attemptedAt != null ? attemptedAt : LocalDateTime.now());
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markJobMqSendFailed(Long jobId, String errorMessage, LocalDateTime failedAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null
+                || job.getMqSendStatus() != MqSendStatus.PENDING
+                || (job.getStatus() != JobStatus.QUEUED && job.getStatus() != JobStatus.RUNNING)) {
+            return false;
+        }
+        LocalDateTime ts = failedAt != null ? failedAt : LocalDateTime.now();
+        job.setMqSendStatus(MqSendStatus.FAILED);
+        job.setMqLastSendAt(ts);
+        job.setStatus(JobStatus.FAILED);
+        job.setErrorMessage(errorMessage);
+        job.setFinishedAt(ts);
+        return true;
+    }
+
+    @Override
+    public synchronized List<AnalysisJob> findPendingMqJobsCreatedBefore(LocalDateTime cutoff, int limit) {
+        return jobs.values().stream()
+                .filter(j -> j.getMqSendStatus() == MqSendStatus.PENDING
+                        && j.getStatus() == JobStatus.QUEUED
+                        && j.getCreatedAt() != null
+                        && !j.getCreatedAt().isAfter(cutoff))
+                .sorted(Comparator.comparing(AnalysisJob::getCreatedAt).thenComparing(AnalysisJob::getId))
+                .limit(Math.max(1, limit))
+                .toList();
+    }
+
+    @Override
+    public synchronized boolean markInterviewFailedIfLatestJob(
+            Long interviewId,
+            Long jobId,
+            AnalysisStatus failedStatus,
+            String errorMessage) {
+        AnalysisJob latest = findLatestJob(interviewId);
+        if (latest == null || !jobId.equals(latest.getId())) {
+            return false;
+        }
+        InterviewRecord record = interviews.get(interviewId);
+        if (record == null || Boolean.TRUE.equals(record.getDeleted())) {
+            return false;
+        }
+        AnalysisStatus current = record.getAnalysisStatus();
+        if (current != AnalysisStatus.TRANSCODING
+                && current != AnalysisStatus.TRANSCRIBING
+                && current != AnalysisStatus.PROOFREADING
+                && current != AnalysisStatus.EXTRACTING) {
+            return false;
+        }
+        record.setAnalysisStatus(failedStatus);
+        record.setLastErrorMessage(errorMessage);
         return true;
     }
 

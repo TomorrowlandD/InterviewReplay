@@ -50,6 +50,24 @@ public interface PipelineStore {
 
     boolean markJobRunning(Long jobId, JobStage stage, LocalDateTime startedAt);
 
+    boolean claimQueuedJob(Long jobId, JobStage stage, LocalDateTime startedAt);
+
+    boolean releaseRunningJobToQueued(Long jobId, String errorMessage);
+
+    boolean markJobMqSent(Long jobId, String msgId, LocalDateTime sentAt);
+
+    boolean recordJobMqSendAttempt(Long jobId, LocalDateTime attemptedAt);
+
+    boolean markJobMqSendFailed(Long jobId, String errorMessage, LocalDateTime failedAt);
+
+    List<AnalysisJob> findPendingMqJobsCreatedBefore(LocalDateTime cutoff, int limit);
+
+    boolean markInterviewFailedIfLatestJob(
+            Long interviewId,
+            Long jobId,
+            AnalysisStatus failedStatus,
+            String errorMessage);
+
     boolean updateJobStage(Long jobId, JobStage stage);
 
     boolean updateJobExternalTaskId(Long jobId, String externalTaskId);
