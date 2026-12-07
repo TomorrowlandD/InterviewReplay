@@ -1,5 +1,8 @@
 package com.interviewreplay.pipeline;
 
+import com.interviewreplay.common.AnalysisStatus;
+import com.interviewreplay.common.JobType;
+
 public interface AnalysisDispatcher {
     Long dispatchTranscribeAndProofread(Long interviewId);
 
@@ -8,4 +11,16 @@ public interface AnalysisDispatcher {
     Long dispatchExtractQa(Long interviewId, boolean confirmedOverwrite);
 
     Long dispatchRetry(Long interviewId);
+
+    default void resumeAsrPolling(Long jobId, Long interviewId) {
+        // Implemented by dispatchers that support startup ASR polling resumption.
+    }
+
+    static AnalysisStatus failedStatusFor(JobType jobType) {
+        return switch (jobType) {
+            case TRANSCRIBE_AND_PROOFREAD -> AnalysisStatus.TRANSCRIBE_FAILED;
+            case PROOFREAD_ONLY -> AnalysisStatus.PROOFREAD_FAILED;
+            case EXTRACT_QA -> AnalysisStatus.EXTRACT_FAILED;
+        };
+    }
 }

@@ -33,14 +33,14 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
     static final String RESTART_INTERRUPTED_MESSAGE = "服务重启中断，请点击重试";
 
     private final PipelineStore store;
-    private final ThreadPoolAnalysisDispatcher dispatcher;
+    private final AnalysisDispatcher dispatcher;
     private final TransactionTemplate transactionTemplate;
     private final ObjectProvider<InterviewCleanupService> cleanupServiceProvider;
     private final ObjectProvider<MultipartAudioUploadService> multipartUploadServiceProvider;
 
     public AnalysisRecoveryRunner(
             PipelineStore store,
-            ThreadPoolAnalysisDispatcher dispatcher,
+            AnalysisDispatcher dispatcher,
             PlatformTransactionManager transactionManager) {
         this(store, dispatcher, transactionManager, null, null);
     }
@@ -48,7 +48,7 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
     @Autowired
     public AnalysisRecoveryRunner(
             PipelineStore store,
-            ThreadPoolAnalysisDispatcher dispatcher,
+            AnalysisDispatcher dispatcher,
             PlatformTransactionManager transactionManager,
             ObjectProvider<InterviewCleanupService> cleanupServiceProvider,
             ObjectProvider<MultipartAudioUploadService> multipartUploadServiceProvider) {
@@ -159,7 +159,7 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
             };
         }
         if (job.getJobType() != null) {
-            return ThreadPoolAnalysisDispatcher.failedStatusFor(job.getJobType());
+            return AnalysisDispatcher.failedStatusFor(job.getJobType());
         }
         return AnalysisStatus.TRANSCRIBE_FAILED;
     }

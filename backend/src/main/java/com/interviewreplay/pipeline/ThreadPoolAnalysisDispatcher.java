@@ -16,6 +16,7 @@ import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -24,6 +25,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
+@ConditionalOnProperty(
+        prefix = "analysis.dispatcher",
+        name = "mode",
+        havingValue = "thread-pool",
+        matchIfMissing = true)
 public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(ThreadPoolAnalysisDispatcher.class);
@@ -120,7 +126,8 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
     /**
      * Used by startup recovery to resume polling an already-submitted ASR external task.
      */
-    void resumeAsrPolling(Long jobId, Long interviewId) {
+    @Override
+    public void resumeAsrPolling(Long jobId, Long interviewId) {
         submitToExecutor(jobId, interviewId, JobType.TRANSCRIBE_AND_PROOFREAD, true);
     }
 
