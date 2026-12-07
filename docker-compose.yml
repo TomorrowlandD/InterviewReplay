@@ -52,6 +52,19 @@ services:
       - rocketmq_broker_store:/home/rocketmq/store
     command: sh mqbroker -n rocketmq-namesrv:9876 -c /home/rocketmq/rocketmq-5.3.1/conf/broker.conf
 
+  redis:
+    image: redis:7-alpine
+    container_name: interview-replay-redis
+    profiles: ["redis", "mq"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
 volumes:
   mysql_data:
   rocketmq_broker_store:

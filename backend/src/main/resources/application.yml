@@ -63,7 +63,16 @@ analysis:
     stage2-consume-thread-max: ${ANALYSIS_MQ_STAGE2_CONSUME_THREAD_MAX:8}
     stage2-consume-timeout-minutes: ${ANALYSIS_MQ_STAGE2_CONSUME_TIMEOUT_MINUTES:15}
     max-reconsume-times: ${ANALYSIS_MQ_MAX_RECONSUME_TIMES:3}
+    stage1-max-reconsume-times: ${ANALYSIS_MQ_STAGE1_MAX_RECONSUME_TIMES:6}
     compensate-interval-ms: ${ANALYSIS_MQ_COMPENSATE_INTERVAL_MS:10000}
     compensate-delay-seconds: ${ANALYSIS_MQ_COMPENSATE_DELAY_SECONDS:15}
     compensate-max-retries: ${ANALYSIS_MQ_COMPENSATE_MAX_RETRIES:5}
     compensate-batch-size: ${ANALYSIS_MQ_COMPENSATE_BATCH_SIZE:50}
+  dedup:
+    enabled: ${ANALYSIS_DEDUP_ENABLED:false}
+    redis-address: ${REDIS_ADDRESS:redis://127.0.0.1:6379}
+    redis-password: ${REDIS_PASSWORD:}
+    redis-database: ${REDIS_DATABASE:0}
+    lock-wait-seconds: ${ANALYSIS_DEDUP_LOCK_WAIT_SECONDS:3}
+    lock-watchdog-timeout-ms: ${ANALYSIS_DEDUP_LOCK_WATCHDOG_TIMEOUT_MS:30000}
+    lock-key-prefix: ${ANALYSIS_DEDUP_LOCK_KEY_PREFIX:lock:analysis:dedup}
