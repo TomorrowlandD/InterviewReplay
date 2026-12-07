@@ -71,6 +71,7 @@ class StageOneMqConsumerTest {
         mqProperties.setStage1ConsumeThreadMax(4);
         mqProperties.setStage1ConsumeTimeoutMinutes(60L);
         mqProperties.setMaxReconsumeTimes(3);
+        mqProperties.setStage1MaxReconsumeTimes(6);
         consumer = new StageOneMqConsumer(store, executor, mqProperties);
     }
 
@@ -82,7 +83,7 @@ class StageOneMqConsumerTest {
         verify(pushConsumer).setConsumeThreadMin(2);
         verify(pushConsumer).setConsumeThreadMax(4);
         verify(pushConsumer).setConsumeTimeout(60L);
-        verify(pushConsumer).setMaxReconsumeTimes(3);
+        verify(pushConsumer).setMaxReconsumeTimes(6);
     }
 
     @Test

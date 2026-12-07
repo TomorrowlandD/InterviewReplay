@@ -21,6 +21,7 @@ public class AnalysisMqProperties {
     private long stage2ConsumeTimeoutMinutes = 15L;
 
     private int maxReconsumeTimes = 3;
+    private int stage1MaxReconsumeTimes = 6;
     private long compensateIntervalMs = 10_000L;
     private long compensateDelaySeconds = 15L;
     private int compensateMaxRetries = 5;

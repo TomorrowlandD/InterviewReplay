@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
         topic = "${analysis.mq.stage1-topic:interview-analysis-stage1-topic}",
         consumerGroup = "${analysis.mq.stage1-consumer-group:interview-stage1-consumer-group}",
         consumeTimeout = 60L,
-        maxReconsumeTimes = 3)
+        maxReconsumeTimes = 6)
 public class StageOneMqConsumer
         implements RocketMQListener<AnalysisJobMessage>, RocketMQPushConsumerLifecycleListener {
 
@@ -48,7 +48,7 @@ public class StageOneMqConsumer
         consumer.setConsumeThreadMin(mqProperties.getStage1ConsumeThreadMin());
         consumer.setConsumeThreadMax(mqProperties.getStage1ConsumeThreadMax());
         consumer.setConsumeTimeout(mqProperties.getStage1ConsumeTimeoutMinutes());
-        consumer.setMaxReconsumeTimes(mqProperties.getMaxReconsumeTimes());
+        consumer.setMaxReconsumeTimes(mqProperties.getStage1MaxReconsumeTimes());
     }
 
     @Override

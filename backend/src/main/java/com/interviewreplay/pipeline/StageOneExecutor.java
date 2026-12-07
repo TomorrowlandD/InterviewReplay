@@ -1,5 +1,6 @@
 package com.interviewreplay.pipeline;
 
+import com.aliyun.oss.OSSException;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.JobStage;
@@ -61,9 +62,30 @@ public class StageOneExecutor {
     private final LlmClient llmClient;
     private final OssProperties ossProperties;
     private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate readOnlyTransactionTemplate;
+    private final ContentDedupLockService dedupLockService;
 
     private volatile long asrPollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
     private volatile int asrMaxPollAttempts = DEFAULT_MAX_POLL_ATTEMPTS;
+
+    public StageOneExecutor(
+            PipelineStore store,
+            AudioStorageService audioStorageService,
+            AudioPreprocessor audioPreprocessor,
+            AsrClient asrClient,
+            LlmClient llmClient,
+            OssProperties ossProperties,
+            PlatformTransactionManager transactionManager) {
+        this(
+                store,
+                audioStorageService,
+                audioPreprocessor,
+                asrClient,
+                llmClient,
+                ossProperties,
+                transactionManager,
+                new NoopContentDedupLockService());
+    }
 
     @Autowired
     public StageOneExecutor(
@@ -73,7 +95,8 @@ public class StageOneExecutor {
             AsrClient asrClient,
             LlmClient llmClient,
             OssProperties ossProperties,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            ContentDedupLockService dedupLockService) {
         this.store = store;
         this.audioStorageService = audioStorageService;
         this.audioPreprocessor = audioPreprocessor;
@@ -81,6 +104,9 @@ public class StageOneExecutor {
         this.llmClient = llmClient;
         this.ossProperties = ossProperties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.readOnlyTransactionTemplate = new TransactionTemplate(transactionManager);
+        this.readOnlyTransactionTemplate.setReadOnly(true);
+        this.dedupLockService = dedupLockService != null ? dedupLockService : new NoopContentDedupLockService();
     }
 
     void setAsrPollingConfig(long pollIntervalMs, int maxPollAttempts) {
@@ -103,25 +129,55 @@ public class StageOneExecutor {
         }
 
         JobStage activeStage = JobStage.TRANSCODING;
+        ContentDedupLockService.LockHandle lockHandle = ContentDedupLockService.LockHandle.disabled();
         try {
-            // 1. Transcoding
+            InterviewRecord target = store.findActiveInterview(interviewId);
+            if (target == null) {
+                store.markJobCancelled(jobId, LocalDateTime.now());
+                return;
+            }
+
+            if (dedupLockService.isEnabled() && hasValidFingerprint(target)) {
+                lockHandle = dedupLockService.tryAcquire(
+                        target.getUserId(), target.getAudioMd5(), target.getAudioFileSize());
+                if (lockHandle.isBusy()) {
+                    throw new ContentDedupLockBusyException("同内容录音正在解析中，请稍后重试");
+                }
+            }
+
+            // 1. Mark job running
             boolean started = store.markJobRunning(jobId, JobStage.TRANSCODING, LocalDateTime.now());
             if (!started || cancelIfDeletedOrCancelled(interviewId, jobId)) {
                 return;
             }
+
+            // 1b. Content-level deduplication reuse (only when lock acquired; degraded falls back cleanly)
+            if (lockHandle.isAcquired()) {
+                ReuseOutcome reuseOutcome = tryReuseFromHistory(target, jobId);
+                if (reuseOutcome == ReuseOutcome.COMPLETED_DIRECTLY || reuseOutcome == ReuseOutcome.CANCELLED) {
+                    return;
+                }
+                if (reuseOutcome == ReuseOutcome.NEEDS_PROOFREAD) {
+                    activeStage = JobStage.PROOFREADING;
+                    runProofreadStage(interviewId, jobId);
+                    return;
+                }
+            }
+
+            // 2. Normal Transcoding
             String normalizedKey = runTranscodeStage(interviewId, jobId);
             if (normalizedKey == null) {
                 return; // cancelled due to deletion
             }
 
-            // 2. ASR Transcription (submit + poll + persist segments)
+            // 3. ASR Transcription (submit + poll + persist segments)
             activeStage = JobStage.TRANSCRIBING;
             boolean transcriptSaved = runTranscribeStage(interviewId, jobId, normalizedKey, job.getExternalTaskId());
             if (!transcriptSaved) {
                 return; // cancelled due to deletion
             }
 
-            // 3. AI Incremental Proofreading
+            // 4. AI Incremental Proofreading
             activeStage = JobStage.PROOFREADING;
             runProofreadStage(interviewId, jobId);
         } catch (Exception ex) {
@@ -129,7 +185,183 @@ public class StageOneExecutor {
                 throw wrapRetryable(ex);
             }
             handleFailure(interviewId, jobId, activeStage, ex);
+        } finally {
+            dedupLockService.releaseSafely(lockHandle);
         }
+    }
+
+    private enum ReuseOutcome {
+        FALLBACK,
+        COMPLETED_DIRECTLY,
+        NEEDS_PROOFREAD,
+        CANCELLED
+    }
+
+    private record SourceSnapshot(InterviewRecord source, List<TranscriptSegment> segments) {
+    }
+
+    private ReuseOutcome tryReuseFromHistory(InterviewRecord target, Long jobId) {
+        Long targetInterviewId = target.getId();
+        SourceSnapshot snapshot = readOnlyTransactionTemplate.execute(status -> {
+            InterviewRecord source = store.findLatestReusableSource(
+                    target.getUserId(),
+                    target.getAudioMd5(),
+                    target.getAudioFileSize(),
+                    targetInterviewId);
+            if (!isValidReusableSource(source, targetInterviewId)) {
+                return null;
+            }
+            List<TranscriptSegment> sourceSegments = store.listTranscriptSegments(source.getId());
+            if (sourceSegments == null || sourceSegments.isEmpty()) {
+                return null;
+            }
+            return new SourceSnapshot(source, sourceSegments);
+        });
+        if (snapshot == null) {
+            return ReuseOutcome.FALLBACK;
+        }
+        if (cancelIfDeletedOrCancelled(targetInterviewId, jobId)) {
+            return ReuseOutcome.CANCELLED;
+        }
+
+        InterviewRecord source = snapshot.source();
+        List<TranscriptSegment> sourceSegments = snapshot.segments();
+        String newNormalizedKey = "interviews/" + targetInterviewId + "/normalized/" + UUID.randomUUID() + ".mp3";
+        try {
+            audioStorageService.copyObject(source.getNormalizedAudioKey(), newNormalizedKey);
+        } catch (OSSException ex) {
+            if ("NoSuchKey".equals(ex.getErrorCode())) {
+                log.warn("Dedup source OSS object missing (NoSuchKey): sourceInterviewId={}, key={}, falling back",
+                        source.getId(), source.getNormalizedAudioKey());
+                return ReuseOutcome.FALLBACK;
+            }
+            throw ex;
+        }
+
+        boolean hasManualEdits = hasManualEdits(sourceSegments);
+        boolean normalizedKeyCommitted = false;
+        try {
+            if (!hasManualEdits) {
+                List<TranscriptSegment> copied = deepCopySegments(sourceSegments, targetInterviewId, false);
+                boolean saved = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                    boolean ok = store.saveReusedTranscriptAndCompleteIfNotDeleted(
+                            targetInterviewId,
+                            jobId,
+                            newNormalizedKey,
+                            source.getAudioDurationMs(),
+                            copied,
+                            LocalDateTime.now());
+                    if (!ok) {
+                        status.setRollbackOnly();
+                    }
+                    return ok;
+                }));
+                if (!saved) {
+                    bestEffortDeleteOssObject(newNormalizedKey);
+                    store.markJobCancelled(jobId, LocalDateTime.now());
+                    return ReuseOutcome.CANCELLED;
+                }
+                normalizedKeyCommitted = true;
+                log.info("Content dedup hit (full reuse): targetInterviewId={}, sourceInterviewId={}, jobId={}",
+                        targetInterviewId, source.getId(), jobId);
+                return ReuseOutcome.COMPLETED_DIRECTLY;
+            } else {
+                List<TranscriptSegment> restoredRaw = deepCopySegments(sourceSegments, targetInterviewId, true);
+                boolean saved = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                    boolean ok = store.saveReusedRawTranscriptForProofreadIfNotDeleted(
+                            targetInterviewId,
+                            jobId,
+                            newNormalizedKey,
+                            source.getAudioDurationMs(),
+                            restoredRaw);
+                    if (!ok) {
+                        status.setRollbackOnly();
+                    }
+                    return ok;
+                }));
+                if (!saved) {
+                    bestEffortDeleteOssObject(newNormalizedKey);
+                    store.markJobCancelled(jobId, LocalDateTime.now());
+                    return ReuseOutcome.CANCELLED;
+                }
+                normalizedKeyCommitted = true;
+                log.info("Content dedup hit (raw restore for LLM proofread): targetInterviewId={}, sourceInterviewId={}, jobId={}",
+                        targetInterviewId, source.getId(), jobId);
+                return ReuseOutcome.NEEDS_PROOFREAD;
+            }
+        } catch (RuntimeException ex) {
+            if (!normalizedKeyCommitted) {
+                bestEffortDeleteOssObject(newNormalizedKey);
+            }
+            throw ex;
+        }
+    }
+
+    private static boolean hasValidFingerprint(InterviewRecord record) {
+        return record.getUserId() != null
+                && record.getAudioMd5() != null
+                && !record.getAudioMd5().isBlank()
+                && record.getAudioFileSize() != null
+                && record.getAudioFileSize() > 0;
+    }
+
+    private static boolean isValidReusableSource(InterviewRecord source, Long targetInterviewId) {
+        if (source == null || targetInterviewId.equals(source.getId())) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(source.getDeleted())) {
+            return false;
+        }
+        AnalysisStatus status = source.getAnalysisStatus();
+        if (status != AnalysisStatus.READY_FOR_EXTRACT
+                && status != AnalysisStatus.EXTRACTING
+                && status != AnalysisStatus.COMPLETED
+                && status != AnalysisStatus.EXTRACT_FAILED) {
+            return false;
+        }
+        return source.getNormalizedAudioKey() != null && !source.getNormalizedAudioKey().isBlank();
+    }
+
+    private static boolean hasManualEdits(List<TranscriptSegment> segments) {
+        for (TranscriptSegment seg : segments) {
+            if (seg.getEditSource() == EditSource.MANUAL) {
+                return true;
+            }
+            if (seg.getStatus() != null && seg.getStatus() != SegmentStatus.ACTIVE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<TranscriptSegment> deepCopySegments(
+            List<TranscriptSegment> sourceSegments,
+            Long targetInterviewId,
+            boolean restoreRawOnly) {
+        List<TranscriptSegment> result = new ArrayList<>(sourceSegments.size());
+        for (TranscriptSegment src : sourceSegments) {
+            TranscriptSegment copy = new TranscriptSegment();
+            copy.setId(null);
+            copy.setInterviewId(targetInterviewId);
+            copy.setSeqId(src.getSeqId());
+            copy.setStartMs(src.getStartMs());
+            copy.setEndMs(src.getEndMs());
+            copy.setRawSpeakerId(src.getRawSpeakerId());
+            copy.setRawText(src.getRawText());
+            copy.setStatus(SegmentStatus.ACTIVE);
+            copy.setMergedIntoSeqId(null);
+            if (restoreRawOnly) {
+                copy.setSpeakerId(src.getRawSpeakerId());
+                copy.setEditedText(src.getRawText());
+                copy.setEditSource(EditSource.RAW);
+            } else {
+                copy.setSpeakerId(src.getSpeakerId());
+                copy.setEditedText(src.getEditedText());
+                copy.setEditSource(src.getEditSource() != null ? src.getEditSource() : EditSource.RAW);
+            }
+            result.add(copy);
+        }
+        return result;
     }
 
     /**
