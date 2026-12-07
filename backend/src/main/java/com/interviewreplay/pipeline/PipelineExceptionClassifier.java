@@ -1,6 +1,7 @@
 package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.BusinessException;
+import com.interviewreplay.integration.ExternalApiException;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
@@ -29,6 +30,9 @@ public final class PipelineExceptionClassifier {
         while (cursor != null && depth < 10) {
             if (cursor instanceof RetryablePipelineException) {
                 return true;
+            }
+            if (cursor instanceof ExternalApiException apiEx) {
+                return apiEx.isRetryable();
             }
             if (cursor instanceof BusinessException
                     || cursor instanceof IllegalArgumentException
@@ -63,6 +67,8 @@ public final class PipelineExceptionClassifier {
                 || lower.contains("temporarily unavailable")
                 || lower.contains("too many requests")
                 || lower.contains("429")
+                || lower.contains("http 500")
+                || lower.contains("500 internal server error")
                 || lower.contains("502")
                 || lower.contains("503")
                 || lower.contains("504");

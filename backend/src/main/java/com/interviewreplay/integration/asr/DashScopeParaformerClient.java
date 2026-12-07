@@ -1,8 +1,10 @@
 package com.interviewreplay.integration.asr;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.interviewreplay.config.DashScopeProperties;
+import com.interviewreplay.integration.ExternalApiException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -12,12 +14,17 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeoutException;
 
 @Service
 public class DashScopeParaformerClient implements AsrClient {
@@ -51,14 +58,14 @@ public class DashScopeParaformerClient implements AsrClient {
         var request = http.post().uri("/services/audio/asr/transcription")
                 .headers(headers -> headers.setBearerAuth(properties.getApiKey()))
                 .header("X-DashScope-Async", "enable").contentType(MediaType.APPLICATION_JSON).body(body);
-        return requiredText(fetch(request).path("output"), "task_id");
+        return requiredText(fetch(request, "submitTask", false).path("output"), "task_id");
     }
 
     @Override
     public AsrTaskResult queryTask(String externalTaskId) {
         var request = http.get().uri("/tasks/{id}", externalTaskId)
                 .headers(headers -> headers.setBearerAuth(properties.getApiKey()));
-        var output = fetch(request).path("output");
+        var output = fetch(request, "queryTask", true).path("output");
         return switch (requiredText(output, "task_status")) {
             case "PENDING", "RUNNING" -> new AsrTaskResult(AsrTaskStatus.RUNNING, List.of(), null);
             case "SUCCEEDED" -> readResult(output);
@@ -86,7 +93,7 @@ public class DashScopeParaformerClient implements AsrClient {
             throw new IllegalStateException("DashScope 结果地址无效");
         }
         // Use the already-signed URI verbatim. The result host must never receive our API key.
-        var transcripts = fetch(http.get().uri(url)).path("transcripts");
+        var transcripts = fetch(http.get().uri(url), "queryTask", true).path("transcripts");
         if (!transcripts.isArray()) {
             throw new IllegalStateException("DashScope 转写结果缺少 transcripts");
         }
@@ -131,7 +138,7 @@ public class DashScopeParaformerClient implements AsrClient {
         return new AsrTaskResult(AsrTaskStatus.FAILED, List.of(), message);
     }
 
-    private JsonNode fetch(RestClient.RequestHeadersSpec<?> request) {
+    private JsonNode fetch(RestClient.RequestHeadersSpec<?> request, String operation, boolean idempotentRead) {
         try {
             byte[] bytes = request.retrieve().body(byte[].class);
             if (bytes == null) {
@@ -139,10 +146,61 @@ public class DashScopeParaformerClient implements AsrClient {
             }
             return json.readTree(bytes);
         } catch (RestClientResponseException ex) {
-            throw new IllegalStateException("DashScope HTTP " + ex.getStatusCode().value());
-        } catch (RestClientException | IOException ex) {
-            throw new IllegalStateException("DashScope 请求失败或响应无效");
+            int status = ex.getStatusCode().value();
+            boolean retryable = isRetryableHttpStatus(status, idempotentRead);
+            throw new ExternalApiException(
+                    "dashscope", operation, status, retryable, "DashScope HTTP " + status, ex);
+        } catch (JsonProcessingException ex) {
+            throw new ExternalApiException(
+                    "dashscope", operation, null, false, "DashScope 返回无效 JSON", ex);
+        } catch (RestClientException ex) {
+            if (hasCause(ex, JsonProcessingException.class)) {
+                throw new ExternalApiException(
+                        "dashscope", operation, null, false, "DashScope 返回无效 JSON", ex);
+            }
+            boolean retryable = isRetryableTransportError(ex, idempotentRead);
+            String message = isTimeoutError(ex) ? "DashScope 请求超时" : "DashScope 请求失败";
+            throw new ExternalApiException("dashscope", operation, null, retryable, message, ex);
+        } catch (IOException ex) {
+            boolean retryable = isRetryableTransportError(ex, idempotentRead);
+            throw new ExternalApiException("dashscope", operation, null, retryable, "DashScope 响应读取失败", ex);
         }
+    }
+
+    private static boolean isRetryableHttpStatus(int status, boolean idempotentRead) {
+        if (status == 429 || status == 502 || status == 503 || status == 504) {
+            return true;
+        }
+        return idempotentRead && status == 500;
+    }
+
+    private static boolean isRetryableTransportError(Throwable ex, boolean idempotentRead) {
+        if (hasCause(ex, ConnectException.class) || hasCause(ex, UnknownHostException.class)) {
+            return true;
+        }
+        if (isTimeoutError(ex)) {
+            return idempotentRead;
+        }
+        return idempotentRead && hasCause(ex, IOException.class);
+    }
+
+    private static boolean isTimeoutError(Throwable ex) {
+        return hasCause(ex, SocketTimeoutException.class)
+                || hasCause(ex, HttpTimeoutException.class)
+                || hasCause(ex, TimeoutException.class);
+    }
+
+    private static boolean hasCause(Throwable ex, Class<? extends Throwable> targetType) {
+        Throwable cursor = ex;
+        int depth = 0;
+        while (cursor != null && depth < 10) {
+            if (targetType.isInstance(cursor)) {
+                return true;
+            }
+            cursor = cursor.getCause();
+            depth++;
+        }
+        return false;
     }
 
     private static String requiredText(JsonNode node, String field) {

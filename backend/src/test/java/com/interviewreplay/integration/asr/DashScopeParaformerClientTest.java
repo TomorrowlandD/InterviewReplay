@@ -1,14 +1,22 @@
 package com.interviewreplay.integration.asr;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.interviewreplay.config.DashScopeProperties;
+import com.interviewreplay.integration.ExternalApiException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
@@ -90,10 +98,103 @@ class DashScopeParaformerClientTest {
     }
 
     @Test
-    void failedDownloadDoesNotExposeSignedUrl() {
+    void failedDownloadDoesNotExposeSignedUrlAndPreservesCause() {
         completedTask();
         server.expect(requestTo(RESULT)).andRespond(withServerError());
-        assertThatThrownBy(() -> asr.queryTask("id")).hasMessage("DashScope HTTP 500").hasNoCause();
+        assertThatThrownBy(() -> asr.queryTask("id"))
+                .isInstanceOf(ExternalApiException.class)
+                .hasMessage("DashScope HTTP 500")
+                .hasCauseInstanceOf(RestClientResponseException.class)
+                .satisfies(ex -> {
+                    ExternalApiException apiEx = (ExternalApiException) ex;
+                    assertThat(apiEx.getProvider()).isEqualTo("dashscope");
+                    assertThat(apiEx.getOperation()).isEqualTo("queryTask");
+                    assertThat(apiEx.getHttpStatus()).isEqualTo(500);
+                    assertThat(apiEx.isRetryable()).isTrue();
+                    assertThat(apiEx.getMessage()).doesNotContain(RESULT);
+                });
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {429, 502, 503, 504})
+    void submitTaskMarksTransientHttpStatusRetryable(int status) {
+        server.expect(requestTo(BASE + "/services/audio/asr/transcription"))
+                .andRespond(withStatus(HttpStatus.valueOf(status)));
+        assertThatThrownBy(() -> asr.submitTask("https://audio.example/signed"))
+                .isInstanceOf(ExternalApiException.class)
+                .hasCauseInstanceOf(RestClientResponseException.class)
+                .satisfies(ex -> {
+                    ExternalApiException apiEx = (ExternalApiException) ex;
+                    assertThat(apiEx.getHttpStatus()).isEqualTo(status);
+                    assertThat(apiEx.isRetryable()).isTrue();
+                });
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {400, 401, 403, 404})
+    void submitTaskMarksClientErrorNonRetryable(int status) {
+        server.expect(requestTo(BASE + "/services/audio/asr/transcription"))
+                .andRespond(withStatus(HttpStatus.valueOf(status)));
+        assertThatThrownBy(() -> asr.submitTask("https://audio.example/signed"))
+                .isInstanceOf(ExternalApiException.class)
+                .hasCauseInstanceOf(RestClientResponseException.class)
+                .satisfies(ex -> {
+                    ExternalApiException apiEx = (ExternalApiException) ex;
+                    assertThat(apiEx.getHttpStatus()).isEqualTo(status);
+                    assertThat(apiEx.isRetryable()).isFalse();
+                });
+        server.verify();
+    }
+
+    @Test
+    void submitTaskPreservesCauseAndMarksReadTimeoutNonRetryable() {
+        server.expect(requestTo(BASE + "/services/audio/asr/transcription"))
+                .andRespond(request -> {
+                    throw new ResourceAccessException("I/O error", new SocketTimeoutException("Read timed out"));
+                });
+        assertThatThrownBy(() -> asr.submitTask("https://audio.example/signed"))
+                .isInstanceOf(ExternalApiException.class)
+                .hasRootCauseInstanceOf(SocketTimeoutException.class)
+                .satisfies(ex -> assertThat(((ExternalApiException) ex).isRetryable()).isFalse());
+        server.verify();
+    }
+
+    @Test
+    void submitTaskPreservesCauseAndMarksConnectExceptionRetryable() {
+        server.expect(requestTo(BASE + "/services/audio/asr/transcription"))
+                .andRespond(request -> {
+                    throw new ResourceAccessException("I/O error", new ConnectException("Connection refused"));
+                });
+        assertThatThrownBy(() -> asr.submitTask("https://audio.example/signed"))
+                .isInstanceOf(ExternalApiException.class)
+                .hasRootCauseInstanceOf(ConnectException.class)
+                .satisfies(ex -> assertThat(((ExternalApiException) ex).isRetryable()).isTrue());
+        server.verify();
+    }
+
+    @Test
+    void queryTaskMarksReadTimeoutRetryable() {
+        server.expect(requestTo(BASE + "/tasks/id"))
+                .andRespond(request -> {
+                    throw new ResourceAccessException("I/O error", new SocketTimeoutException("Read timed out"));
+                });
+        assertThatThrownBy(() -> asr.queryTask("id"))
+                .isInstanceOf(ExternalApiException.class)
+                .hasRootCauseInstanceOf(SocketTimeoutException.class)
+                .satisfies(ex -> assertThat(((ExternalApiException) ex).isRetryable()).isTrue());
+        server.verify();
+    }
+
+    @Test
+    void queryTaskMarksInvalidJsonNonRetryable() {
+        server.expect(requestTo(BASE + "/tasks/id"))
+                .andRespond(withSuccess("{broken-json", MediaType.APPLICATION_JSON));
+        assertThatThrownBy(() -> asr.queryTask("id"))
+                .isInstanceOf(ExternalApiException.class)
+                .hasCauseInstanceOf(JsonProcessingException.class)
+                .satisfies(ex -> assertThat(((ExternalApiException) ex).isRetryable()).isFalse());
         server.verify();
     }
 
