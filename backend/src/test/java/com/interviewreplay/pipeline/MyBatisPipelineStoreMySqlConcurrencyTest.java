@@ -3,15 +3,23 @@ package com.interviewreplay.pipeline;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.interviewreplay.common.AnalysisStatus;
+import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
+import com.interviewreplay.common.MasteryStatus;
 import com.interviewreplay.common.MqSendStatus;
+import com.interviewreplay.common.QaCategory;
+import com.interviewreplay.common.QaSource;
 import com.interviewreplay.common.ResultStatus;
+import com.interviewreplay.common.SegmentStatus;
 import com.interviewreplay.entity.AnalysisJob;
+import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.mapper.AnalysisJobMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
@@ -27,6 +35,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,6 +48,9 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Verifies real MySQL 8 InnoDB row-lock CAS semantics for MyBatisPipelineStore:
@@ -51,6 +63,9 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
     private static HikariDataSource dataSource;
     private static InterviewRecordMapper interviewRecordMapper;
     private static AnalysisJobMapper analysisJobMapper;
+    private static TranscriptSegmentMapper transcriptSegmentMapper;
+    private static InterviewQaMapper interviewQaMapper;
+    private static TransactionTemplate transactionTemplate;
     private static MyBatisPipelineStore store;
     private static boolean mysqlAvailable = false;
 
@@ -87,6 +102,7 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
 
         MybatisSqlSessionFactoryBean factoryBean = new MybatisSqlSessionFactoryBean();
         factoryBean.setDataSource(dataSource);
+        factoryBean.setTransactionFactory(new SpringManagedTransactionFactory());
         MybatisConfiguration configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.addMapper(InterviewRecordMapper.class);
@@ -99,8 +115,9 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
         SqlSessionTemplate sqlSessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
         interviewRecordMapper = sqlSessionTemplate.getMapper(InterviewRecordMapper.class);
         analysisJobMapper = sqlSessionTemplate.getMapper(AnalysisJobMapper.class);
-        TranscriptSegmentMapper transcriptSegmentMapper = sqlSessionTemplate.getMapper(TranscriptSegmentMapper.class);
-        InterviewQaMapper interviewQaMapper = sqlSessionTemplate.getMapper(InterviewQaMapper.class);
+        transcriptSegmentMapper = sqlSessionTemplate.getMapper(TranscriptSegmentMapper.class);
+        interviewQaMapper = sqlSessionTemplate.getMapper(InterviewQaMapper.class);
+        transactionTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         store = new MyBatisPipelineStore(
                 interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper);
     }
@@ -211,6 +228,213 @@ class MyBatisPipelineStoreMySqlConcurrencyTest {
                     .isEqualTo(AnalysisStatus.TRANSCRIBE_FAILED);
         } finally {
             cleanup(interviewId, List.of(oldPendingJobId, freshPendingJobId, failExhaustedJobId));
+        }
+    }
+
+    @Test
+    void concurrentQaFirstWriteAndOverwriteHaveZeroDeadlocksInRealMySql() throws Exception {
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL QA concurrency test");
+
+        int concurrency = 8;
+        List<Long> interviewIds = new ArrayList<>();
+        List<Long> jobIds = new ArrayList<>();
+        for (int i = 0; i < concurrency; i++) {
+            Long iid = insertTestInterview(AnalysisStatus.EXTRACTING);
+            interviewIds.add(iid);
+            jobIds.add(insertTestJob(iid, JobStatus.RUNNING, MqSendStatus.SENT, LocalDateTime.now()));
+        }
+
+        ExecutorService pool = Executors.newFixedThreadPool(concurrency);
+        try {
+            // Phase 1: Concurrent first-time QA write (0 existing rows per interview)
+            runConcurrentTransactions(pool, concurrency, idx -> {
+                Long iid = interviewIds.get(idx);
+                Long jid = jobIds.get(idx);
+                List<InterviewQa> firstBatch = List.of(
+                        buildQa(iid, 1, "Q1-first-" + idx),
+                        buildQa(iid, 2, "Q2-first-" + idx));
+                boolean ok = Boolean.TRUE.equals(transactionTemplate.execute(status ->
+                        store.atomicallyReplaceQasIfNotDeleted(iid, jid, 1, firstBatch, 100, 40, LocalDateTime.now())));
+                assertThat(ok).isTrue();
+            });
+
+            for (Long iid : interviewIds) {
+                List<InterviewQa> saved = interviewQaMapper.selectList(
+                        new LambdaQueryWrapper<InterviewQa>().eq(InterviewQa::getInterviewId, iid));
+                assertThat(saved).hasSize(2);
+                assertThat(store.findInterviewById(iid).getAnalysisStatus()).isEqualTo(AnalysisStatus.COMPLETED);
+                assertThat(store.findInterviewById(iid).getQaCount()).isEqualTo(2);
+            }
+
+            // Phase 2: Concurrent overwrite (re-extraction replacing 2 old QAs with 3 new QAs)
+            List<Long> secondJobIds = new ArrayList<>();
+            for (Long iid : interviewIds) {
+                secondJobIds.add(insertTestJob(iid, JobStatus.RUNNING, MqSendStatus.SENT, LocalDateTime.now()));
+            }
+            jobIds.addAll(secondJobIds);
+
+            runConcurrentTransactions(pool, concurrency, idx -> {
+                Long iid = interviewIds.get(idx);
+                Long jid = secondJobIds.get(idx);
+                List<InterviewQa> secondBatch = List.of(
+                        buildQa(iid, 1, "Q1-overwrite-" + idx),
+                        buildQa(iid, 2, "Q2-overwrite-" + idx),
+                        buildQa(iid, 3, "Q3-overwrite-" + idx));
+                boolean ok = Boolean.TRUE.equals(transactionTemplate.execute(status ->
+                        store.atomicallyReplaceQasIfNotDeleted(iid, jid, 2, secondBatch, 120, 60, LocalDateTime.now())));
+                assertThat(ok).isTrue();
+            });
+
+            for (int i = 0; i < concurrency; i++) {
+                Long iid = interviewIds.get(i);
+                List<InterviewQa> replaced = interviewQaMapper.selectList(
+                        new LambdaQueryWrapper<InterviewQa>()
+                                .eq(InterviewQa::getInterviewId, iid)
+                                .orderByAsc(InterviewQa::getSortOrder));
+                assertThat(replaced).hasSize(3);
+                assertThat(replaced).extracting(InterviewQa::getQuestion)
+                        .containsExactly("Q1-overwrite-" + i, "Q2-overwrite-" + i, "Q3-overwrite-" + i);
+                assertThat(store.findInterviewById(iid).getQaCount()).isEqualTo(3);
+                assertThat(store.findInterviewById(iid).getQaSourceVersion()).isEqualTo(2);
+            }
+        } finally {
+            pool.shutdownNow();
+            cleanupAll(interviewIds, jobIds);
+        }
+    }
+
+    @Test
+    void concurrentTranscriptFirstWriteAndOverwriteHaveZeroDeadlocksInRealMySql() throws Exception {
+        Assumptions.assumeTrue(mysqlAvailable, "Local MySQL is not reachable; skipping real MySQL transcript concurrency test");
+
+        int concurrency = 8;
+        List<Long> interviewIds = new ArrayList<>();
+        List<Long> jobIds = new ArrayList<>();
+        for (int i = 0; i < concurrency; i++) {
+            Long iid = insertTestInterview(AnalysisStatus.TRANSCRIBING);
+            interviewIds.add(iid);
+            jobIds.add(insertTestJob(iid, JobStatus.RUNNING, MqSendStatus.SENT, LocalDateTime.now()));
+        }
+
+        ExecutorService pool = Executors.newFixedThreadPool(concurrency);
+        try {
+            // Phase 1: Concurrent first-time transcript segment write
+            runConcurrentTransactions(pool, concurrency, idx -> {
+                Long iid = interviewIds.get(idx);
+                Long jid = jobIds.get(idx);
+                List<TranscriptSegment> firstSegments = List.of(
+                        buildSegment(iid, 1, "first-seg-1-" + idx),
+                        buildSegment(iid, 2, "first-seg-2-" + idx));
+                boolean ok = Boolean.TRUE.equals(transactionTemplate.execute(status ->
+                        store.saveTranscriptSegmentsIfNotDeleted(iid, jid, firstSegments)));
+                assertThat(ok).isTrue();
+            });
+
+            for (Long iid : interviewIds) {
+                assertThat(store.listTranscriptSegments(iid)).hasSize(2);
+                assertThat(store.findInterviewById(iid).getAnalysisStatus()).isEqualTo(AnalysisStatus.PROOFREADING);
+            }
+
+            // Phase 2: Concurrent overwrite of existing transcript segments
+            runConcurrentTransactions(pool, concurrency, idx -> {
+                Long iid = interviewIds.get(idx);
+                Long jid = jobIds.get(idx);
+                List<TranscriptSegment> updatedSegments = List.of(
+                        buildSegment(iid, 1, "overwrite-seg-1-" + idx),
+                        buildSegment(iid, 2, "overwrite-seg-2-" + idx),
+                        buildSegment(iid, 3, "overwrite-seg-3-" + idx));
+                boolean ok = Boolean.TRUE.equals(transactionTemplate.execute(status ->
+                        store.saveTranscriptSegmentsIfNotDeleted(iid, jid, updatedSegments)));
+                assertThat(ok).isTrue();
+            });
+
+            for (int i = 0; i < concurrency; i++) {
+                List<TranscriptSegment> saved = store.listTranscriptSegments(interviewIds.get(i));
+                assertThat(saved).hasSize(3);
+                assertThat(saved).extracting(TranscriptSegment::getEditedText)
+                        .containsExactly("overwrite-seg-1-" + i, "overwrite-seg-2-" + i, "overwrite-seg-3-" + i);
+            }
+        } finally {
+            pool.shutdownNow();
+            cleanupAll(interviewIds, jobIds);
+        }
+    }
+
+    private void runConcurrentTransactions(
+            ExecutorService pool,
+            int threads,
+            java.util.function.IntConsumer task) throws Exception {
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Throwable> errors = new CopyOnWriteArrayList<>();
+        List<Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            final int idx = i;
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await(5, TimeUnit.SECONDS);
+                    task.accept(idx);
+                } catch (Throwable ex) {
+                    errors.add(ex);
+                }
+            }));
+        }
+        assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+        start.countDown();
+        for (Future<?> f : futures) {
+            f.get(15, TimeUnit.SECONDS);
+        }
+        assertThat(errors).isEmpty();
+    }
+
+    private static InterviewQa buildQa(Long interviewId, int sortOrder, String question) {
+        InterviewQa qa = new InterviewQa();
+        qa.setInterviewId(interviewId);
+        qa.setSortOrder(sortOrder);
+        qa.setCategory(QaCategory.FUNDAMENTALS);
+        qa.setQuestion(question);
+        qa.setAnswerSummary("summary for " + question);
+        qa.setStartSeqId(1);
+        qa.setEndSeqId(2);
+        qa.setStartMs(0L);
+        qa.setEndMs(5000L);
+        qa.setIsStarred(false);
+        qa.setMasteryStatus(MasteryStatus.TODO);
+        qa.setSource(QaSource.AI);
+        return qa;
+    }
+
+    private static TranscriptSegment buildSegment(Long interviewId, int seqId, String text) {
+        TranscriptSegment seg = new TranscriptSegment();
+        seg.setInterviewId(interviewId);
+        seg.setSeqId(seqId);
+        seg.setStartMs((seqId - 1) * 1000L);
+        seg.setEndMs(seqId * 1000L);
+        seg.setRawSpeakerId("0");
+        seg.setSpeakerId("0");
+        seg.setRawText(text);
+        seg.setEditedText(text);
+        seg.setEditSource(EditSource.RAW);
+        seg.setStatus(SegmentStatus.ACTIVE);
+        return seg;
+    }
+
+    private void cleanupAll(List<Long> interviewIds, List<Long> jobIds) {
+        for (Long iid : interviewIds) {
+            interviewQaMapper.delete(new LambdaQueryWrapper<InterviewQa>().eq(InterviewQa::getInterviewId, iid));
+            transcriptSegmentMapper.delete(
+                    new LambdaQueryWrapper<TranscriptSegment>().eq(TranscriptSegment::getInterviewId, iid));
+        }
+        for (Long jid : jobIds) {
+            if (jid != null) {
+                analysisJobMapper.deleteById(jid);
+            }
+        }
+        for (Long iid : interviewIds) {
+            if (iid != null) {
+                interviewRecordMapper.deleteById(iid);
+            }
         }
     }
 

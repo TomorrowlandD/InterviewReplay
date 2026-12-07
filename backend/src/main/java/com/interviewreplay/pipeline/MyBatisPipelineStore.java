@@ -333,8 +333,15 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (isJobCancelled(jobId)) {
             return false;
         }
-        transcriptSegmentMapper.delete(new LambdaQueryWrapper<TranscriptSegment>()
-                .eq(TranscriptSegment::getInterviewId, interviewId));
+        List<Long> existingSegmentIds = transcriptSegmentMapper.selectList(new LambdaQueryWrapper<TranscriptSegment>()
+                        .select(TranscriptSegment::getId)
+                        .eq(TranscriptSegment::getInterviewId, interviewId))
+                .stream()
+                .map(TranscriptSegment::getId)
+                .toList();
+        if (!existingSegmentIds.isEmpty()) {
+            transcriptSegmentMapper.deleteByIds(existingSegmentIds);
+        }
         for (TranscriptSegment segment : segments) {
             transcriptSegmentMapper.insert(segment);
         }
@@ -408,8 +415,15 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (isJobCancelled(jobId)) {
             return false;
         }
-        interviewQaMapper.delete(new LambdaQueryWrapper<InterviewQa>()
-                .eq(InterviewQa::getInterviewId, interviewId));
+        List<Long> existingQaIds = interviewQaMapper.selectList(new LambdaQueryWrapper<InterviewQa>()
+                        .select(InterviewQa::getId)
+                        .eq(InterviewQa::getInterviewId, interviewId))
+                .stream()
+                .map(InterviewQa::getId)
+                .toList();
+        if (!existingQaIds.isEmpty()) {
+            interviewQaMapper.deleteByIds(existingQaIds);
+        }
         for (InterviewQa qa : newQas) {
             interviewQaMapper.insert(qa);
         }
