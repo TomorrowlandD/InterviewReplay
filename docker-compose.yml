@@ -37,13 +37,13 @@ services:
     image: apache/rocketmq:5.3.1
     container_name: interview-replay-rmq-broker
     profiles: ["mq"]
+    user: "0:0"
     restart: unless-stopped
     depends_on:
       - rocketmq-namesrv
     ports:
-      - "127.0.0.1:10909:10909"
-      - "127.0.0.1:10911:10911"
-      - "127.0.0.1:10912:10912"
+      - "127.0.0.1:${ROCKETMQ_BROKER_FAST_PORT:-20909}:20909"
+      - "127.0.0.1:${ROCKETMQ_BROKER_PORT:-20911}:20911"
     environment:
       NAMESRV_ADDR: "rocketmq-namesrv:9876"
       JAVA_OPT_EXT: "-Xms512m -Xmx1024m -Xmn256m"
