@@ -643,6 +643,33 @@ final class InMemoryPipelineStore implements PipelineStore {
     }
 
     @Override
+    public synchronized List<InterviewRecord> findReusableSources(
+            Long userId,
+            String audioMd5,
+            Long audioFileSize,
+            Long excludeInterviewId,
+            int limit) {
+        if (userId == null
+                || audioMd5 == null
+                || audioMd5.isBlank()
+                || audioFileSize == null
+                || audioFileSize <= 0
+                || limit <= 0) {
+            return List.of();
+        }
+        return interviews.values().stream()
+                .filter(r -> !Boolean.TRUE.equals(r.getDeleted()))
+                .filter(r -> userId.equals(r.getUserId()))
+                .filter(r -> audioMd5.equals(r.getAudioMd5()))
+                .filter(r -> audioFileSize.equals(r.getAudioFileSize()))
+                .filter(r -> excludeInterviewId == null || !excludeInterviewId.equals(r.getId()))
+                .filter(r -> r.getNormalizedAudioKey() != null && !r.getNormalizedAudioKey().isBlank())
+                .sorted(Comparator.comparing(InterviewRecord::getId).reversed())
+                .limit(limit)
+                .toList();
+    }
+
+    @Override
     public synchronized boolean saveReusedTranscriptAndCompleteIfNotDeleted(
             Long interviewId,
             Long jobId,

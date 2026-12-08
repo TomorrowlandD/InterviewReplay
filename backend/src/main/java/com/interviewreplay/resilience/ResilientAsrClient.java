@@ -64,6 +64,17 @@ public class ResilientAsrClient implements AsrClient {
     }
 
     @Override
+    public String submitTask(String audioPresignedUrl, Integer speakerCount) {
+        return backoffExecutor.execute(
+                "asr.submitTask",
+                () -> {
+                    acquireAsrSubmitTokenOrThrow();
+                    return delegate.submitTask(audioPresignedUrl, speakerCount);
+                },
+                PipelineExceptionClassifier::isRetryable);
+    }
+
+    @Override
     public AsrTaskResult queryTask(String externalTaskId) {
         // Read-only polling is exempted from egress token bucket so 3s polls never starve new submissions.
         return backoffExecutor.execute(

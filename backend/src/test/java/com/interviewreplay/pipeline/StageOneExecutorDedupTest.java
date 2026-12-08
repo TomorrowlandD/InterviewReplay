@@ -17,9 +17,11 @@ import static org.mockito.Mockito.when;
 import com.aliyun.oss.OSSException;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.JobType;
+import com.interviewreplay.common.QaCategory;
 import com.interviewreplay.common.SegmentStatus;
 import com.interviewreplay.config.OssProperties;
 import com.interviewreplay.entity.AnalysisJob;
@@ -29,9 +31,12 @@ import com.interviewreplay.integration.asr.AsrClient;
 import com.interviewreplay.integration.asr.AsrSegment;
 import com.interviewreplay.integration.asr.AsrTaskResult;
 import com.interviewreplay.integration.asr.AsrTaskStatus;
+import com.interviewreplay.integration.llm.ExtractedQa;
 import com.interviewreplay.integration.llm.LlmClient;
 import com.interviewreplay.integration.llm.ProofreadResult;
+import com.interviewreplay.integration.llm.QaExtractResult;
 import com.interviewreplay.integration.llm.TranscriptPatch;
+import java.util.Map;
 import com.interviewreplay.integration.media.AudioPreprocessor;
 import com.interviewreplay.integration.media.AudioProcessResult;
 import com.interviewreplay.integration.storage.AudioStorageService;
@@ -327,6 +332,165 @@ class StageOneExecutorDedupTest {
                         new AsrSegment(2, "1", 1000L, 2500L, "你好面试官")),
                 null));
         when(llmClient.proofreadTranscript(any())).thenReturn(new ProofreadResult(List.of(), 10, 5));
+    }
+
+    @Test
+    void tier2CrossSceneSameSpeakerCountReusesRawTranscriptAndRerunsGradProofread() throws Exception {
+        InterviewRecord source = saveInterview(1L, "md5-cross-scene", 300_000L, "interviews/1/original/s.mp3");
+        source.setInterviewType(InterviewType.TECH_JOB);
+        source.setExpectedSpeakerCount(null);
+        source.setAnalysisStatus(AnalysisStatus.COMPLETED);
+        source.setNormalizedAudioKey("interviews/1/normalized/s.mp3");
+        source.setAudioDurationMs(45_000L);
+        store.saveInterview(source);
+        store.seedSegments(source.getId(), List.of(
+                buildSegment(1, "0", "原始问题", "技术校对问题", EditSource.AI, SegmentStatus.ACTIVE),
+                buildSegment(2, "1", "原始回答", "技术校对回答", EditSource.AI, SegmentStatus.ACTIVE)));
+
+        InterviewRecord target = saveInterview(1L, "md5-cross-scene", 300_000L, "interviews/2/original/s.mp3");
+        target.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        target.setExpectedSpeakerCount(null);
+        store.saveInterview(target);
+        AnalysisJob job = insertJob(target.getId(), JobType.TRANSCRIBE_AND_PROOFREAD);
+
+        when(llmClient.proofreadTranscript(any(), eq(InterviewType.GRAD_RECOMMENDATION)))
+                .thenReturn(new ProofreadResult(List.of(new TranscriptPatch(1, null, "推免校对问题")), 20, 8));
+
+        executor.executeTranscribeAndProofread(job.getId(), true);
+
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.findInterviewById(target.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.READY_FOR_EXTRACT);
+        List<TranscriptSegment> targetSegs = store.listTranscriptSegments(target.getId());
+        assertThat(targetSegs.get(0).getEditedText()).isEqualTo("推免校对问题");
+        assertThat(targetSegs.get(1).getEditedText()).isEqualTo("原始回答");
+        verify(preprocessor, never()).normalizeToMono16kMp3(any());
+        verify(asrClient, never()).submitTask(anyString());
+        verify(asrClient, never()).submitTask(anyString(), any());
+        verify(llmClient, times(1)).proofreadTranscript(any(), eq(InterviewType.GRAD_RECOMMENDATION));
+    }
+
+    @Test
+    void tier3DifferentSpeakerCountReusesNormalizedAudioAndRerunsAsrAndProofread() throws Exception {
+        InterviewRecord source = saveInterview(1L, "md5-diff-spk", 400_000L, "interviews/1/original/d.mp3");
+        source.setInterviewType(InterviewType.TECH_JOB);
+        source.setExpectedSpeakerCount(2);
+        source.setAnalysisStatus(AnalysisStatus.COMPLETED);
+        source.setNormalizedAudioKey("interviews/1/normalized/d.mp3");
+        source.setAudioDurationMs(60_000L);
+        store.saveInterview(source);
+        store.seedSegments(source.getId(), List.of(
+                buildSegment(1, "0", "旧双人转写", "旧双人转写", EditSource.AI, SegmentStatus.ACTIVE)));
+
+        InterviewRecord target = saveInterview(1L, "md5-diff-spk", 400_000L, "interviews/2/original/d.mp3");
+        target.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        target.setExpectedSpeakerCount(5);
+        store.saveInterview(target);
+        AnalysisJob job = insertJob(target.getId(), JobType.TRANSCRIBE_AND_PROOFREAD);
+
+        when(storageService.generatePresignedUrl(anyString(), any(Duration.class)))
+                .thenReturn(new PresignedUrlResult("https://mock/reused.mp3", OffsetDateTime.now().plusHours(1)));
+        when(asrClient.submitTask("https://mock/reused.mp3", 5)).thenReturn("asr-task-5");
+        when(asrClient.queryTask("asr-task-5")).thenReturn(new AsrTaskResult(
+                AsrTaskStatus.SUCCEEDED,
+                List.of(new AsrSegment(1, "3", 0L, 1200L, "评审老师提问")),
+                null));
+        when(llmClient.proofreadTranscript(any(), eq(InterviewType.GRAD_RECOMMENDATION)))
+                .thenReturn(new ProofreadResult(List.of(), 15, 4));
+
+        executor.executeTranscribeAndProofread(job.getId(), true);
+
+        assertThat(store.findJobById(job.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.findInterviewById(target.getId()).getAnalysisStatus())
+                .isEqualTo(AnalysisStatus.READY_FOR_EXTRACT);
+        assertThat(store.listTranscriptSegments(target.getId())).hasSize(1);
+        assertThat(store.listTranscriptSegments(target.getId()).get(0).getSpeakerId()).isEqualTo("3");
+        verify(preprocessor, never()).normalizeToMono16kMp3(any());
+        verify(storageService, times(1)).copyObject(eq("interviews/1/normalized/d.mp3"), anyString());
+        verify(asrClient, times(1)).submitTask("https://mock/reused.mp3", 5);
+        verify(llmClient, times(1)).proofreadTranscript(any(), eq(InterviewType.GRAD_RECOMMENDATION));
+    }
+
+    @Test
+    void multiCandidateSelectionPrefersOlderTier1MatchOverNewerTier3Mismatch() throws Exception {
+        // Older record A: TECH_JOB, expectedSpeakerCount = 2 (Tier 1 candidate for C)
+        InterviewRecord recordA = saveInterview(1L, "md5-multi-cand", 500_000L, "interviews/1/original/m.mp3");
+        recordA.setInterviewType(InterviewType.TECH_JOB);
+        recordA.setExpectedSpeakerCount(2);
+        recordA.setAnalysisStatus(AnalysisStatus.COMPLETED);
+        recordA.setNormalizedAudioKey("interviews/1/normalized/a.mp3");
+        recordA.setAudioDurationMs(50_000L);
+        store.saveInterview(recordA);
+        store.seedSegments(recordA.getId(), List.of(
+                buildSegment(1, "0", "A原句", "A校对句", EditSource.AI, SegmentStatus.ACTIVE)));
+
+        // Newer record B: GRAD_RECOMMENDATION, expectedSpeakerCount = null (only Tier 3 for C)
+        InterviewRecord recordB = saveInterview(1L, "md5-multi-cand", 500_000L, "interviews/2/original/m.mp3");
+        recordB.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        recordB.setExpectedSpeakerCount(null);
+        recordB.setAnalysisStatus(AnalysisStatus.COMPLETED);
+        recordB.setNormalizedAudioKey("interviews/2/normalized/b.mp3");
+        recordB.setAudioDurationMs(50_000L);
+        store.saveInterview(recordB);
+        store.seedSegments(recordB.getId(), List.of(
+                buildSegment(1, "0", "B原句", "B校对句", EditSource.AI, SegmentStatus.ACTIVE)));
+
+        // Target record C: TECH_JOB, expectedSpeakerCount = 2 -> must select A (Tier 1), NOT B!
+        InterviewRecord recordC = saveInterview(1L, "md5-multi-cand", 500_000L, "interviews/3/original/m.mp3");
+        recordC.setInterviewType(InterviewType.TECH_JOB);
+        recordC.setExpectedSpeakerCount(2);
+        store.saveInterview(recordC);
+        AnalysisJob jobC = insertJob(recordC.getId(), JobType.TRANSCRIBE_AND_PROOFREAD);
+
+        executor.executeTranscribeAndProofread(jobC.getId(), true);
+
+        assertThat(store.findJobById(jobC.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(store.listTranscriptSegments(recordC.getId()).get(0).getEditedText()).isEqualTo("A校对句");
+        verify(storageService, times(1)).copyObject(eq("interviews/1/normalized/a.mp3"), anyString());
+        verify(preprocessor, never()).normalizeToMono16kMp3(any());
+        verify(asrClient, never()).submitTask(anyString());
+        verify(asrClient, never()).submitTask(anyString(), any());
+        verify(llmClient, never()).proofreadTranscript(any());
+        verify(llmClient, never()).proofreadTranscript(any(), any());
+    }
+
+    @Test
+    void checkpoint2ResumeAndStageTwoPropagateGradSceneAndSpeakerMapping() {
+        InterviewRecord grad = saveInterview(1L, "md5-cp2-grad", 250_000L, "interviews/10/original/g.mp3");
+        grad.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        grad.setExpectedSpeakerCount(4);
+        grad.setNormalizedAudioKey("interviews/10/normalized/g.mp3");
+        grad.setTranscriptVersion(1);
+        grad.setSpeakerMappingJson(Map.of("0", "主考官", "1", "考生"));
+        store.saveInterview(grad);
+        store.seedSegments(grad.getId(), List.of(
+                buildSegment(1, "0", "请用英文做自我介绍", "请用英文做自我介绍", EditSource.RAW, SegmentStatus.ACTIVE),
+                buildSegment(2, "1", "Good morning professors", "Good morning professors", EditSource.RAW, SegmentStatus.ACTIVE)));
+
+        AnalysisJob job1 = insertJob(grad.getId(), JobType.TRANSCRIBE_AND_PROOFREAD);
+        when(llmClient.proofreadTranscript(any(), eq(InterviewType.GRAD_RECOMMENDATION)))
+                .thenReturn(new ProofreadResult(List.of(), 12, 3));
+        executor.executeTranscribeAndProofread(job1.getId(), true);
+
+        assertThat(store.findJobById(job1.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        verify(asrClient, never()).submitTask(anyString());
+        verify(asrClient, never()).submitTask(anyString(), any());
+        verify(llmClient, times(1)).proofreadTranscript(any(), eq(InterviewType.GRAD_RECOMMENDATION));
+
+        // Stage 2 extraction must pass GRAD_RECOMMENDATION and speakerMapping
+        StageTwoExecutor stageTwo = new StageTwoExecutor(store, llmClient, InMemoryPipelineStore.newTransactionManager());
+        AnalysisJob job2 = insertJob(grad.getId(), JobType.EXTRACT_QA);
+        job2.setInputTranscriptVersion(1);
+        when(llmClient.extractQaList(any(), eq(InterviewType.GRAD_RECOMMENDATION), eq(Map.of("0", "主考官", "1", "考生"))))
+                .thenReturn(new QaExtractResult(
+                        List.of(new ExtractedQa(QaCategory.ENGLISH_TEST, "英文自我介绍", "Good morning professors", 1, 2)),
+                        30, 15, "stop"));
+
+        stageTwo.executeExtractQa(job2.getId(), true);
+
+        assertThat(store.findJobById(job2.getId()).getStatus()).isEqualTo(JobStatus.SUCCEEDED);
+        verify(llmClient, times(1))
+                .extractQaList(any(), eq(InterviewType.GRAD_RECOMMENDATION), eq(Map.of("0", "主考官", "1", "考生")));
     }
 
     private InterviewRecord saveInterview(Long userId, String md5, Long fileSize, String originalKey) {

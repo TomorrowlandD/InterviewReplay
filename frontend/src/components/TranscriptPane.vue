@@ -102,22 +102,17 @@
           <el-input
             v-model="draftMapping[spk]"
             size="small"
-            placeholder="如：面试官 / 候选人"
+            :placeholder="sceneMeta.speakerPlaceholder"
             class="!w-28"
           />
           <button
+            v-for="role in sceneMeta.speakerQuickRoles"
+            :key="role"
             type="button"
             class="cursor-pointer rounded border-0 bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-indigo-100 hover:text-indigo-700"
-            @click="draftMapping[spk] = '面试官'"
+            @click="draftMapping[spk] = role"
           >
-            面试官
-          </button>
-          <button
-            type="button"
-            class="cursor-pointer rounded border-0 bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-indigo-100 hover:text-indigo-700"
-            @click="draftMapping[spk] = '候选人'"
-          >
-            候选人
+            {{ role }}
           </button>
         </div>
       </div>
@@ -303,12 +298,13 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import type {
+  InterviewType,
   SegmentStatus,
   TranscriptSegment,
   TranscriptSegmentUpdate,
   UpdateTranscriptPayload,
 } from '@/types/interview'
-import { formatMs, resolveSpeakerName } from '@/utils/format'
+import { formatMs, getSceneMeta, resolveSpeakerName } from '@/utils/format'
 
 interface DraftRow {
   seqId: number
@@ -333,6 +329,7 @@ interface UndoEntry {
 const props = defineProps<{
   segments: TranscriptSegment[]
   speakerMapping: Record<string, string>
+  interviewType?: InterviewType
   transcriptVersion: number
   qaSourceVersion: number | null
   transcriptStale: boolean
@@ -426,10 +423,12 @@ function getSegmentRowClass(seg: TranscriptSegment): string {
   return 'border-transparent hover:border-slate-200 hover:bg-slate-50'
 }
 
+const sceneMeta = computed(() => getSceneMeta(props.interviewType))
+
 function speakerPillClass(speakerId: string): string {
   const label = resolveSpeakerName(speakerId, props.speakerMapping)
-  if (label.includes('面试官')) return 'bg-violet-50 text-violet-700'
-  if (label.includes('候选人') || label === '我') return 'bg-sky-50 text-sky-700'
+  if (/面试官|老师|教授|考官|导师/.test(label)) return 'bg-violet-50 text-violet-700'
+  if (/候选人|考生|学生|本人/.test(label) || label === '我') return 'bg-sky-50 text-sky-700'
   return 'bg-slate-100 text-slate-600'
 }
 

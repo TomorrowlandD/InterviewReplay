@@ -1,6 +1,7 @@
 package com.interviewreplay.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.MasteryStatus;
 import com.interviewreplay.common.ResultStatus;
 import com.interviewreplay.entity.InterviewQa;
@@ -39,11 +40,12 @@ public class ExportService {
     }
 
     private String buildFilename(InterviewRecord record) {
+        boolean isGrad = InterviewType.orDefault(record.getInterviewType()) == InterviewType.GRAD_RECOMMENDATION;
         String raw = String.join("-",
                 sanitizeSegment(record.getCompany()),
                 sanitizeSegment(record.getPosition()),
                 sanitizeSegment(record.getRoundName()),
-                "面试复盘");
+                isGrad ? "推免复盘" : "面试复盘");
         return raw + ".md";
     }
 
@@ -55,18 +57,26 @@ public class ExportService {
     }
 
     private String renderMarkdown(InterviewRecord record, List<InterviewQa> qas) {
+        boolean isGrad = InterviewType.orDefault(record.getInterviewType()) == InterviewType.GRAD_RECOMMENDATION;
         StringBuilder sb = new StringBuilder();
         sb.append("---\n");
-        sb.append("company: ").append(yamlScalar(record.getCompany())).append('\n');
-        sb.append("position: ").append(yamlScalar(record.getPosition())).append('\n');
-        sb.append("round: ").append(yamlScalar(record.getRoundName())).append('\n');
+        if (isGrad) {
+            sb.append("scene: ").append(yamlScalar(InterviewType.GRAD_RECOMMENDATION.label())).append('\n');
+            sb.append("institution: ").append(yamlScalar(record.getCompany())).append('\n');
+            sb.append("major: ").append(yamlScalar(record.getPosition())).append('\n');
+            sb.append("round: ").append(yamlScalar(record.getRoundName())).append('\n');
+        } else {
+            sb.append("company: ").append(yamlScalar(record.getCompany())).append('\n');
+            sb.append("position: ").append(yamlScalar(record.getPosition())).append('\n');
+            sb.append("round: ").append(yamlScalar(record.getRoundName())).append('\n');
+        }
         if (record.getInterviewTime() != null) {
             sb.append("interview_time: ").append(yamlScalar(record.getInterviewTime().format(DATE_TIME_FORMATTER))).append('\n');
         }
-        sb.append("result: ").append(formatResultStatus(record.getResultStatus())).append('\n');
+        sb.append("result: ").append(formatResultStatus(record.getResultStatus(), isGrad)).append('\n');
         sb.append("qa_count: ").append(qas.size()).append('\n');
         sb.append("tags:\n");
-        sb.append("  - 面试复盘\n");
+        sb.append("  - ").append(isGrad ? "推免复盘" : "面试复盘").append('\n');
         sb.append("---\n\n");
 
         sb.append("# ")
@@ -75,23 +85,33 @@ public class ExportService {
                 .append(record.getPosition())
                 .append("（")
                 .append(record.getRoundName())
-                .append("）面试复盘\n\n");
+                .append(isGrad ? "）推免复盘\n\n" : "）面试复盘\n\n");
 
         sb.append("## 基本信息\n\n");
-        sb.append("- **公司**：").append(record.getCompany()).append('\n');
-        sb.append("- **岗位**：").append(record.getPosition()).append('\n');
-        sb.append("- **轮次**：").append(record.getRoundName()).append('\n');
-        if (record.getInterviewTime() != null) {
-            sb.append("- **面试时间**：").append(record.getInterviewTime().format(DATE_TIME_FORMATTER)).append('\n');
+        if (isGrad) {
+            sb.append("- **院校/院系**：").append(record.getCompany()).append('\n');
+            sb.append("- **专业/方向**：").append(record.getPosition()).append('\n');
+            sb.append("- **面试环节**：").append(record.getRoundName()).append('\n');
+            if (record.getInterviewTime() != null) {
+                sb.append("- **复试时间**：").append(record.getInterviewTime().format(DATE_TIME_FORMATTER)).append('\n');
+            }
+            sb.append("- **复试结果**：").append(formatResultStatus(record.getResultStatus(), true)).append('\n');
+        } else {
+            sb.append("- **公司**：").append(record.getCompany()).append('\n');
+            sb.append("- **岗位**：").append(record.getPosition()).append('\n');
+            sb.append("- **轮次**：").append(record.getRoundName()).append('\n');
+            if (record.getInterviewTime() != null) {
+                sb.append("- **面试时间**：").append(record.getInterviewTime().format(DATE_TIME_FORMATTER)).append('\n');
+            }
+            sb.append("- **面试结果**：").append(formatResultStatus(record.getResultStatus(), false)).append('\n');
         }
-        sb.append("- **面试结果**：").append(formatResultStatus(record.getResultStatus())).append('\n');
         if (record.getAudioDurationMs() != null && record.getAudioDurationMs() > 0) {
             sb.append("- **录音时长**：").append(formatDuration(record.getAudioDurationMs())).append('\n');
         }
         sb.append("- **问答总数**：").append(qas.size()).append("\n\n");
 
         if (record.getSummaryNotes() != null && !record.getSummaryNotes().isBlank()) {
-            sb.append("## 整场面试总结\n\n");
+            sb.append(isGrad ? "## 整场复试总结\n\n" : "## 整场面试总结\n\n");
             sb.append(record.getSummaryNotes().trim()).append("\n\n");
         }
 
@@ -126,16 +146,23 @@ public class ExportService {
                 sb.append(qa.getUserNotes().trim()).append("\n\n");
             }
             if (qa.getUserReference() != null && !qa.getUserReference().isBlank()) {
-                sb.append("**参考回答 / 代码补充**\n\n");
+                sb.append(isGrad ? "**参考资料 / 补充要点**\n\n" : "**参考回答 / 代码补充**\n\n");
                 sb.append(qa.getUserReference().trim()).append("\n\n");
             }
         }
         return sb.toString();
     }
 
-    private String formatResultStatus(ResultStatus status) {
+    private String formatResultStatus(ResultStatus status, boolean isGrad) {
         if (status == null) {
             return "进行中";
+        }
+        if (isGrad) {
+            return switch (status) {
+                case PENDING -> "进行中";
+                case PASSED -> "已通过（优营/拟录取）";
+                case FAILED -> "未通过";
+            };
         }
         return switch (status) {
             case PENDING -> "进行中";

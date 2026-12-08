@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.CleanupStatus;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.ResultStatus;
 import java.time.LocalDateTime;
 import java.util.Map;
@@ -23,6 +24,8 @@ public class InterviewRecord {
     private String company;
     private String position;
     private String roundName;
+    private InterviewType interviewType;
+    private Integer expectedSpeakerCount;
     private LocalDateTime interviewTime;
     private ResultStatus resultStatus;
     private String originalAudioKey;

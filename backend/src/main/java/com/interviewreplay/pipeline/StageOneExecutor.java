@@ -3,6 +3,7 @@ package com.interviewreplay.pipeline;
 import com.aliyun.oss.OSSException;
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.SegmentStatus;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +56,7 @@ public class StageOneExecutor {
     private static final long DEFAULT_POLL_INTERVAL_MS = 3000L;
     private static final int DEFAULT_MAX_POLL_ATTEMPTS = 600;
     private static final int MAX_ERROR_LENGTH = 1024;
+    private static final int DEDUP_CANDIDATE_LIMIT = 20;
 
     private final PipelineStore store;
     private final AudioStorageService audioStorageService;
@@ -213,22 +216,29 @@ public class StageOneExecutor {
             }
 
             // 1b. Content-level deduplication reuse (only when lock acquired; degraded falls back cleanly)
+            String normalizedKey = null;
             if (lockHandle.isAcquired()) {
-                ReuseOutcome reuseOutcome = tryReuseFromHistory(target, jobId, expectedVersion);
-                if (reuseOutcome == ReuseOutcome.COMPLETED_DIRECTLY || reuseOutcome == ReuseOutcome.CANCELLED) {
+                ReuseResult reuseResult = tryReuseFromHistory(target, jobId, expectedVersion);
+                if (reuseResult.outcome() == ReuseOutcome.COMPLETED_DIRECTLY
+                        || reuseResult.outcome() == ReuseOutcome.CANCELLED) {
                     return;
                 }
-                if (reuseOutcome == ReuseOutcome.NEEDS_PROOFREAD) {
+                if (reuseResult.outcome() == ReuseOutcome.NEEDS_PROOFREAD) {
                     activeStage = JobStage.PROOFREADING;
                     runProofreadStage(interviewId, jobId, expectedVersion);
                     return;
                 }
+                if (reuseResult.outcome() == ReuseOutcome.NEEDS_ASR) {
+                    normalizedKey = reuseResult.normalizedKey();
+                }
             }
 
-            // 2. Checkpoint 1 + Normal Transcoding
-            String normalizedKey = runTranscodeStage(interviewId, jobId, expectedVersion);
+            // 2. Checkpoint 1 + Normal Transcoding (skipped when Tier 3 dedup already reused normalized audio)
             if (normalizedKey == null) {
-                return; // cancelled due to deletion or lost execution ownership
+                normalizedKey = runTranscodeStage(interviewId, jobId, expectedVersion);
+                if (normalizedKey == null) {
+                    return; // cancelled due to deletion or lost execution ownership
+                }
             }
 
             // 3. ASR Transcription (submit + poll + persist segments)
@@ -274,34 +284,44 @@ public class StageOneExecutor {
         FALLBACK,
         COMPLETED_DIRECTLY,
         NEEDS_PROOFREAD,
+        NEEDS_ASR,
         CANCELLED
     }
 
-    private record SourceSnapshot(InterviewRecord source, List<TranscriptSegment> segments) {
+    private enum ReuseTier {
+        FULL,
+        RAW_FOR_PROOFREAD,
+        AUDIO_ONLY
     }
 
-    private ReuseOutcome tryReuseFromHistory(InterviewRecord target, Long jobId, Integer expectedVersion) {
+    private record ReuseResult(ReuseOutcome outcome, String normalizedKey) {
+        static ReuseResult of(ReuseOutcome outcome) {
+            return new ReuseResult(outcome, null);
+        }
+    }
+
+    private record SourceSnapshot(ReuseTier tier, InterviewRecord source, List<TranscriptSegment> segments) {
+    }
+
+    private ReuseResult tryReuseFromHistory(InterviewRecord target, Long jobId, Integer expectedVersion) {
         Long targetInterviewId = target.getId();
         SourceSnapshot snapshot = readOnlyTransactionTemplate.execute(status -> {
-            InterviewRecord source = store.findLatestReusableSource(
+            List<InterviewRecord> candidates = store.findReusableSources(
                     target.getUserId(),
                     target.getAudioMd5(),
                     target.getAudioFileSize(),
-                    targetInterviewId);
-            if (!isValidReusableSource(source, targetInterviewId)) {
+                    targetInterviewId,
+                    DEDUP_CANDIDATE_LIMIT);
+            if (candidates == null || candidates.isEmpty()) {
                 return null;
             }
-            List<TranscriptSegment> sourceSegments = store.listTranscriptSegments(source.getId());
-            if (sourceSegments == null || sourceSegments.isEmpty()) {
-                return null;
-            }
-            return new SourceSnapshot(source, sourceSegments);
+            return selectBestReusableCandidate(target, candidates);
         });
         if (snapshot == null) {
-            return ReuseOutcome.FALLBACK;
+            return ReuseResult.of(ReuseOutcome.FALLBACK);
         }
         if (shouldAbort(targetInterviewId, jobId, expectedVersion)) {
-            return ReuseOutcome.CANCELLED;
+            return ReuseResult.of(ReuseOutcome.CANCELLED);
         }
 
         InterviewRecord source = snapshot.source();
@@ -313,15 +333,14 @@ public class StageOneExecutor {
             if ("NoSuchKey".equals(ex.getErrorCode())) {
                 log.warn("Dedup source OSS object missing (NoSuchKey): sourceInterviewId={}, key={}, falling back",
                         source.getId(), source.getNormalizedAudioKey());
-                return ReuseOutcome.FALLBACK;
+                return ReuseResult.of(ReuseOutcome.FALLBACK);
             }
             throw ex;
         }
 
-        boolean hasManualEdits = hasManualEdits(sourceSegments);
         boolean normalizedKeyCommitted = false;
         try {
-            if (!hasManualEdits) {
+            if (snapshot.tier() == ReuseTier.FULL) {
                 List<TranscriptSegment> copied = deepCopySegments(sourceSegments, targetInterviewId, false);
                 boolean saved = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                     boolean ok = store.saveReusedTranscriptAndCompleteIfNotDeleted(
@@ -340,13 +359,13 @@ public class StageOneExecutor {
                 if (!saved) {
                     bestEffortDeleteOssObject(newNormalizedKey);
                     cancelOnlyIfInterviewDeleted(targetInterviewId, jobId);
-                    return ReuseOutcome.CANCELLED;
+                    return ReuseResult.of(ReuseOutcome.CANCELLED);
                 }
                 normalizedKeyCommitted = true;
-                log.info("Content dedup hit (full reuse): targetInterviewId={}, sourceInterviewId={}, jobId={}",
+                log.info("Content dedup hit (Tier 1 full reuse): targetInterviewId={}, sourceInterviewId={}, jobId={}",
                         targetInterviewId, source.getId(), jobId);
-                return ReuseOutcome.COMPLETED_DIRECTLY;
-            } else {
+                return ReuseResult.of(ReuseOutcome.COMPLETED_DIRECTLY);
+            } else if (snapshot.tier() == ReuseTier.RAW_FOR_PROOFREAD) {
                 List<TranscriptSegment> restoredRaw = deepCopySegments(sourceSegments, targetInterviewId, true);
                 boolean saved = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                     boolean ok = store.saveReusedRawTranscriptForProofreadIfNotDeleted(
@@ -364,12 +383,34 @@ public class StageOneExecutor {
                 if (!saved) {
                     bestEffortDeleteOssObject(newNormalizedKey);
                     cancelOnlyIfInterviewDeleted(targetInterviewId, jobId);
-                    return ReuseOutcome.CANCELLED;
+                    return ReuseResult.of(ReuseOutcome.CANCELLED);
                 }
                 normalizedKeyCommitted = true;
-                log.info("Content dedup hit (raw restore for LLM proofread): targetInterviewId={}, sourceInterviewId={}, jobId={}",
+                log.info("Content dedup hit (Tier 2 raw restore for LLM proofread): targetInterviewId={}, sourceInterviewId={}, jobId={}",
                         targetInterviewId, source.getId(), jobId);
-                return ReuseOutcome.NEEDS_PROOFREAD;
+                return ReuseResult.of(ReuseOutcome.NEEDS_PROOFREAD);
+            } else {
+                boolean saved = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                    boolean ok = store.updateNormalizedAudioIfNotDeleted(
+                            targetInterviewId,
+                            jobId,
+                            expectedVersion,
+                            newNormalizedKey,
+                            source.getAudioDurationMs());
+                    if (!ok) {
+                        status.setRollbackOnly();
+                    }
+                    return ok;
+                }));
+                if (!saved) {
+                    bestEffortDeleteOssObject(newNormalizedKey);
+                    cancelOnlyIfInterviewDeleted(targetInterviewId, jobId);
+                    return ReuseResult.of(ReuseOutcome.CANCELLED);
+                }
+                normalizedKeyCommitted = true;
+                log.info("Content dedup hit (Tier 3 normalized audio reuse for ASR): targetInterviewId={}, sourceInterviewId={}, jobId={}",
+                        targetInterviewId, source.getId(), jobId);
+                return new ReuseResult(ReuseOutcome.NEEDS_ASR, newNormalizedKey);
             }
         } catch (RuntimeException ex) {
             if (!normalizedKeyCommitted) {
@@ -377,6 +418,47 @@ public class StageOneExecutor {
             }
             throw ex;
         }
+    }
+
+    private SourceSnapshot selectBestReusableCandidate(InterviewRecord target, List<InterviewRecord> candidates) {
+        Long targetInterviewId = target.getId();
+        SourceSnapshot bestTier2 = null;
+        SourceSnapshot bestTier3 = null;
+
+        for (InterviewRecord candidate : candidates) {
+            if (!hasReusableNormalizedAudio(candidate, targetInterviewId)) {
+                continue;
+            }
+            if (isValidReusableSource(candidate, targetInterviewId)
+                    && Objects.equals(candidate.getExpectedSpeakerCount(), target.getExpectedSpeakerCount())) {
+                List<TranscriptSegment> segments = store.listTranscriptSegments(candidate.getId());
+                if (segments != null && !segments.isEmpty()) {
+                    boolean sameScene = InterviewType.orDefault(candidate.getInterviewType())
+                            == InterviewType.orDefault(target.getInterviewType());
+                    if (sameScene && !hasManualEdits(segments)) {
+                        return new SourceSnapshot(ReuseTier.FULL, candidate, segments);
+                    }
+                    if (bestTier2 == null) {
+                        bestTier2 = new SourceSnapshot(ReuseTier.RAW_FOR_PROOFREAD, candidate, segments);
+                    }
+                    continue;
+                }
+            }
+            if (bestTier3 == null) {
+                bestTier3 = new SourceSnapshot(ReuseTier.AUDIO_ONLY, candidate, List.of());
+            }
+        }
+        return bestTier2 != null ? bestTier2 : bestTier3;
+    }
+
+    private static boolean hasReusableNormalizedAudio(InterviewRecord source, Long targetInterviewId) {
+        if (source == null || targetInterviewId.equals(source.getId())) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(source.getDeleted())) {
+            return false;
+        }
+        return source.getNormalizedAudioKey() != null && !source.getNormalizedAudioKey().isBlank();
     }
 
     private static boolean hasValidFingerprint(InterviewRecord record) {
@@ -694,7 +776,15 @@ public class StageOneExecutor {
             if (signed == null || signed.url() == null || signed.url().isBlank()) {
                 throw new IllegalStateException("签发音频临时访问链接失败");
             }
-            externalTaskId = asrClient.submitTask(signed.url());
+            InterviewRecord record = store.findActiveInterview(interviewId);
+            if (record == null) {
+                store.markJobCancelled(jobId, LocalDateTime.now());
+                return false;
+            }
+            Integer expectedSpeakerCount = record.getExpectedSpeakerCount();
+            externalTaskId = expectedSpeakerCount == null
+                    ? asrClient.submitTask(signed.url())
+                    : asrClient.submitTask(signed.url(), expectedSpeakerCount);
             if (externalTaskId == null || externalTaskId.isBlank()) {
                 throw new IllegalStateException("ASR 提交未返回外部任务 ID");
             }
@@ -809,7 +899,15 @@ public class StageOneExecutor {
             throw new IllegalStateException("无有效逐字稿句子，无法执行 AI 校对");
         }
 
-        ProofreadResult proofreadResult = llmClient.proofreadTranscript(promptLines);
+        InterviewRecord record = store.findActiveInterview(interviewId);
+        if (record == null) {
+            store.markJobCancelled(jobId, LocalDateTime.now());
+            return;
+        }
+        InterviewType interviewType = InterviewType.orDefault(record.getInterviewType());
+        ProofreadResult proofreadResult = interviewType == InterviewType.TECH_JOB
+                ? llmClient.proofreadTranscript(promptLines)
+                : llmClient.proofreadTranscript(promptLines, interviewType);
         if (proofreadResult == null) {
             throw new IllegalStateException("AI 校对返回空结果");
         }

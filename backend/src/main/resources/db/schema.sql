@@ -2,9 +2,11 @@
 CREATE TABLE IF NOT EXISTS interview_record (
     id                      BIGINT PRIMARY KEY AUTO_INCREMENT,
     user_id                 BIGINT       NOT NULL DEFAULT 1 COMMENT '预留多用户隔离，MVP 固定 1',
-    company                 VARCHAR(128) NOT NULL COMMENT '公司名称',
-    position                VARCHAR(128) NOT NULL COMMENT '投递岗位',
-    round_name              VARCHAR(64)  NOT NULL COMMENT '面试轮次，如 一面/二面/HR面',
+    company                 VARCHAR(128) NOT NULL COMMENT '公司名称（推免场景：目标院校/院系）',
+    position                VARCHAR(128) NOT NULL COMMENT '投递岗位（推免场景：报考专业/研究方向）',
+    round_name              VARCHAR(64)  NOT NULL COMMENT '面试轮次，如 一面/二面/HR面（推免场景：夏令营/预推免/导师面/英语口试）',
+    interview_type          VARCHAR(32)  NOT NULL DEFAULT 'TECH_JOB' COMMENT '面试场景：TECH_JOB(技术求职) / GRAD_RECOMMENDATION(推免面试)',
+    expected_speaker_count  INT          NULL     DEFAULT NULL COMMENT '预期说话人数（NULL 表示 ASR 自动识别；非空范围 2~20）',
     interview_time          DATETIME     NOT NULL COMMENT '面试时间',
     result_status           VARCHAR(32)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/PASSED/FAILED',
 

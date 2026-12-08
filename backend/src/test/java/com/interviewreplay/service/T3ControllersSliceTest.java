@@ -21,6 +21,7 @@ import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.SegmentStatus;
 import com.interviewreplay.common.ErrorCode;
 import com.interviewreplay.common.GlobalExceptionHandler;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.MasteryStatus;
 import com.interviewreplay.common.QaCategory;
 import com.interviewreplay.common.QaSource;
@@ -120,20 +121,53 @@ class T3ControllersSliceTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40001));
 
+        mvc.perform(post("/api/v1/interviews")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "company": "清华大学",
+                                  "position": "计算机学硕",
+                                  "roundName": "预推免",
+                                  "interviewTime": "2026-09-15T09:30:00",
+                                  "interviewType": "GRAD_RECOMMENDATION",
+                                  "expectedSpeakerCount": 1
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
+        mvc.perform(post("/api/v1/interviews")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "company": "清华大学",
+                                  "position": "计算机学硕",
+                                  "roundName": "预推免",
+                                  "interviewTime": "2026-09-15T09:30:00",
+                                  "interviewType": "GRAD_RECOMMENDATION",
+                                  "expectedSpeakerCount": 21
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40001));
+
         when(interviewService.listInterviews(any())).thenReturn(new PageResult<>(List.of(), 0, 1, 20));
-        mvc.perform(get("/api/v1/interviews").param("keyword", "字节"))
+        mvc.perform(get("/api/v1/interviews")
+                        .param("keyword", "字节")
+                        .param("interviewType", "GRAD_RECOMMENDATION"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.page").value(1))
                 .andExpect(jsonPath("$.data.size").value(20));
 
         InterviewDetail detail = new InterviewDetail(
-                42L, "字节跳动", "后端开发", "一面", LocalDateTime.of(2026, 12, 2, 19, 0),
+                42L, "字节跳动", "后端开发", "一面", InterviewType.TECH_JOB, null, LocalDateTime.of(2026, 12, 2, 19, 0),
                 ResultStatus.PENDING, AnalysisStatus.READY_FOR_EXTRACT, null,
                 true, 120_000L, 1024L, Map.of("0", "面试官"), 2, 1, true, false, 0,
                 "总结", LocalDateTime.of(2026, 12, 2, 19, 0), LocalDateTime.of(2026, 12, 2, 19, 5));
         when(interviewService.getInterviewDetail(42L)).thenReturn(detail);
         mvc.perform(get("/api/v1/interviews/42"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.interviewType").value("TECH_JOB"))
                 .andExpect(jsonPath("$.data.transcriptStale").value(true))
                 .andExpect(jsonPath("$.data.hasAudio").value(true));
 

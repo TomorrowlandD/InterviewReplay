@@ -10,7 +10,7 @@
       <div class="grid grid-cols-2 gap-4">
         <el-form-item label="环节分类" prop="category">
           <el-select v-model="form.category" class="!w-full">
-            <el-option v-for="cat in QA_CATEGORIES" :key="cat" :label="cat" :value="cat" />
+            <el-option v-for="cat in categoryOptions" :key="cat" :label="cat" :value="cat" />
           </el-select>
         </el-form-item>
 
@@ -54,12 +54,12 @@
         />
       </el-form-item>
 
-      <el-form-item label="补充题干 / 代码片段 / 参考思路">
+      <el-form-item :label="sceneMeta.referenceLabel">
         <el-input
           v-model="form.userReference"
           type="textarea"
           :autosize="{ minRows: 2, maxRows: 5 }"
-          placeholder="可选：贴入算法题干、SQL 或参考答案要点"
+          :placeholder="sceneMeta.referencePlaceholder"
         />
       </el-form-item>
 
@@ -74,22 +74,33 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
-import {
-  QA_CATEGORIES,
-  type CreateQaPayload,
-  type MasteryStatus,
-  type QaCategory,
-  type QaItem,
-  type UpdateQaPayload,
+import type {
+  CreateQaPayload,
+  InterviewType,
+  MasteryStatus,
+  QaCategory,
+  QaItem,
+  UpdateQaPayload,
 } from '@/types/interview'
+import { getSceneMeta } from '@/utils/format'
 
 const props = defineProps<{
   visible: boolean
   editingQa: QaItem | null
+  interviewType?: InterviewType
   saving?: boolean
 }>()
+
+const sceneMeta = computed(() => getSceneMeta(props.interviewType))
+const categoryOptions = computed<QaCategory[]>(() => {
+  const base = [...sceneMeta.value.categories]
+  if (props.editingQa && !base.includes(props.editingQa.category)) {
+    base.unshift(props.editingQa.category)
+  }
+  return base
+})
 
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
@@ -131,7 +142,7 @@ watch(
       form.masteryStatus = qa.masteryStatus
       form.isStarred = qa.isStarred
     } else {
-      form.category = '基础知识'
+      form.category = sceneMeta.value.defaultQaCategory
       form.question = ''
       form.answerSummary = ''
       form.startSeqId = undefined
