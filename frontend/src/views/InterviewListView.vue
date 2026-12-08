@@ -9,7 +9,7 @@
           </div>
           <div>
             <h1 class="m-0 text-lg font-semibold tracking-tight text-slate-900">InterviewReplay</h1>
-            <p class="m-0 text-xs text-slate-500">技术面试录音结构化复盘与知识沉淀</p>
+            <p class="m-0 text-xs text-slate-500">面试录音结构化复盘与知识沉淀（技术求职 · 推免面试）</p>
           </div>
         </div>
 
@@ -53,13 +53,24 @@
         <div class="flex flex-1 flex-wrap items-center gap-3">
           <el-input
             v-model="filters.keyword"
-            placeholder="搜索公司、岗位或轮次..."
+            placeholder="搜索公司/院校、岗位/方向或轮次..."
             clearable
             class="!w-72"
             :prefix-icon="Search"
             @keyup.enter="handleSearch"
             @clear="handleSearch"
           />
+
+          <el-select
+            v-model="filters.interviewType"
+            placeholder="面试场景"
+            clearable
+            class="!w-32"
+            @change="handleSearch"
+          >
+            <el-option label="技术求职" value="TECH_JOB" />
+            <el-option label="推免面试" value="GRAD_RECOMMENDATION" />
+          </el-select>
 
           <el-select
             v-model="filters.resultStatus"
@@ -142,6 +153,12 @@
           <div class="flex flex-wrap items-start justify-between gap-4">
             <div class="min-w-0 flex-1 space-y-2">
               <div class="flex flex-wrap items-center gap-2.5">
+                <span
+                  class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
+                  :class="getSceneMeta(item.interviewType).badgeClass"
+                >
+                  {{ getSceneMeta(item.interviewType).shortLabel }}
+                </span>
                 <h2 class="m-0 text-base font-semibold text-slate-900 group-hover:text-indigo-600 transition">
                   {{ item.company }}
                 </h2>
@@ -244,11 +261,12 @@ import { Calendar, ChatDotSquare, Headset, Plus, Search, Timer } from '@element-
 import { interviewApi, isDemoMode, isStaticDemoBuild, setDemoMode } from '@/api/interviews'
 import StatusBadge from '@/components/StatusBadge.vue'
 import CreateInterviewDialog from '@/components/CreateInterviewDialog.vue'
-import type { AnalysisStatus, InterviewSummary, ResultStatus } from '@/types/interview'
+import type { AnalysisStatus, InterviewSummary, InterviewType, ResultStatus } from '@/types/interview'
 import {
   ANALYSIS_STATUS_META,
   formatDateTime,
   formatDurationLabel,
+  getSceneMeta,
   isFailedStatus,
   isRunningStatus,
   RESULT_STATUS_META,
@@ -269,6 +287,7 @@ const retryingId = ref<number | null>(null)
 
 const filters = reactive({
   keyword: '',
+  interviewType: '' as InterviewType | '',
   resultStatus: '' as ResultStatus | '',
   analysisStatus: '' as AnalysisStatus | '',
 })
@@ -281,6 +300,7 @@ async function fetchList(silent = false) {
   try {
     const res = await interviewApi.listInterviews({
       keyword: filters.keyword.trim() || undefined,
+      interviewType: filters.interviewType || undefined,
       resultStatus: filters.resultStatus || undefined,
       analysisStatus: filters.analysisStatus || undefined,
       page: currentPage.value,

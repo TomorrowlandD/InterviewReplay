@@ -8,6 +8,12 @@
           <div class="flex min-w-0 items-center gap-3">
             <el-button size="small" :icon="ArrowLeft" @click="goBack">返回列表</el-button>
             <div v-if="detail" class="flex min-w-0 flex-wrap items-center gap-2">
+              <span
+                class="rounded border px-1.5 py-0.5 text-[11px] font-medium"
+                :class="sceneMeta.badgeClass"
+              >
+                {{ sceneMeta.label }}
+              </span>
               <h1 class="m-0 truncate text-base font-semibold text-slate-900">
                 {{ detail.company }} · {{ detail.position }}
               </h1>
@@ -104,6 +110,7 @@
             ref="transcriptPaneRef"
             :segments="segments"
             :speaker-mapping="speakerMapping"
+            :interview-type="detail.interviewType"
             :transcript-version="transcriptVersion"
             :qa-source-version="qaSourceVersion"
             :transcript-stale="transcriptStale"
@@ -176,7 +183,7 @@
                 class="!w-32"
                 @change="fetchQas"
               >
-                <el-option v-for="cat in QA_CATEGORIES" :key="cat" :label="cat" :value="cat" />
+                <el-option v-for="cat in sceneMeta.categories" :key="cat" :label="cat" :value="cat" />
               </el-select>
 
               <el-button
@@ -240,20 +247,32 @@
           <!-- Tab 2: 场次总结与设置 -->
           <div v-else class="flex-1 overflow-y-auto p-5 space-y-6">
             <el-form label-position="top" class="max-w-2xl space-y-2">
+              <div class="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600">
+                <div>
+                  <span class="text-slate-400">面试场景：</span>
+                  <span class="font-medium text-slate-800">{{ sceneMeta.label }}</span>
+                </div>
+                <div>
+                  <span class="text-slate-400">ASR 说话人数：</span>
+                  <span class="font-medium text-slate-800">{{ formatSpeakerCount(detail.expectedSpeakerCount) }}</span>
+                </div>
+                <span class="ml-auto text-[11px] text-slate-400">场景与说话人数建档后不可修改</span>
+              </div>
+
               <div class="grid grid-cols-2 gap-4">
-                <el-form-item label="公司名称">
+                <el-form-item :label="sceneMeta.companyLabel">
                   <el-input v-model="metaForm.company" />
                 </el-form-item>
-                <el-form-item label="投递岗位">
+                <el-form-item :label="sceneMeta.positionLabel">
                   <el-input v-model="metaForm.position" />
                 </el-form-item>
               </div>
 
               <div class="grid grid-cols-3 gap-4">
-                <el-form-item label="面试轮次">
+                <el-form-item :label="sceneMeta.roundLabel">
                   <el-input v-model="metaForm.roundName" />
                 </el-form-item>
-                <el-form-item label="面试时间">
+                <el-form-item :label="sceneMeta.timeLabel">
                   <el-date-picker
                     v-model="metaForm.interviewTime"
                     type="datetime"
@@ -262,21 +281,21 @@
                     class="!w-full"
                   />
                 </el-form-item>
-                <el-form-item label="面试结果">
+                <el-form-item :label="sceneMeta.resultLabel">
                   <el-select v-model="metaForm.resultStatus" class="!w-full">
                     <el-option label="等待结果" value="PENDING" />
-                    <el-option label="通过" value="PASSED" />
+                    <el-option :label="sceneMeta.passedResultLabel" value="PASSED" />
                     <el-option label="未通过" value="FAILED" />
                   </el-select>
                 </el-form-item>
               </div>
 
-              <el-form-item label="整场面试总结与反问情报">
+              <el-form-item :label="sceneMeta.summaryLabel">
                 <el-input
                   v-model="metaForm.summaryNotes"
                   type="textarea"
                   :autosize="{ minRows: 5, maxRows: 12 }"
-                  placeholder="记录整体体感、反问环节获取的团队与业务情报、下轮准备重点..."
+                  :placeholder="sceneMeta.summaryPlaceholder"
                 />
               </el-form-item>
 
@@ -382,6 +401,7 @@
     <QaFormDialog
       v-model:visible="qaDialogVisible"
       :editing-qa="editingQa"
+      :interview-type="detail?.interviewType"
       :saving="savingQa"
       @create="handleCreateQa"
       @update="handleUpdateQa"
@@ -436,7 +456,6 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import TranscriptPane from '@/components/TranscriptPane.vue'
 import {
   ERROR_CODES,
-  QA_CATEGORIES,
   type CreateQaPayload,
   type InterviewDetail,
   type LatestJobInfo,
@@ -450,6 +469,8 @@ import {
 } from '@/types/interview'
 import {
   ANALYSIS_STATUS_META,
+  formatSpeakerCount,
+  getSceneMeta,
   isFailedStatus,
   isRunningStatus,
   validateAudioFile,
@@ -510,6 +531,8 @@ const metaForm = reactive({
   resultStatus: 'PENDING' as ResultStatus,
   summaryNotes: '',
 })
+
+const sceneMeta = computed(() => getSceneMeta(detail.value?.interviewType))
 
 const canExtractQa = computed(() => {
   if (!detail.value) return false
@@ -743,7 +766,7 @@ async function handleSkipProofread() {
 async function handleExportMarkdown() {
   if (!detail.value) return
   try {
-    const filename = `${detail.value.company}-${detail.value.roundName}-复盘.md`
+    const filename = `${detail.value.company}-${detail.value.roundName}-${sceneMeta.value.exportSuffix}.md`
     await interviewApi.exportMarkdown(props.id, filename)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '导出失败')

@@ -33,7 +33,7 @@ interface MockInterviewEntry {
 
 const nowIso = () => new Date().toISOString().slice(0, 19)
 
-let nextInterviewId = 104
+let nextInterviewId = 105
 let nextJobId = 500
 let nextQaId = 900
 
@@ -279,13 +279,198 @@ function createInitialEntries(): MockInterviewEntry[] {
     },
   ]
 
+  const gradSegments: TranscriptSegment[] = [
+    {
+      seqId: 1,
+      startMs: 3000,
+      endMs: 14000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '同学你好，请先用两分钟左右做一段英文自我介绍，重点谈谈你的研究兴趣。',
+      editSource: 'AI',
+    },
+    {
+      seqId: 2,
+      startMs: 15000,
+      endMs: 44000,
+      rawSpeakerId: '3',
+      speakerId: '3',
+      editedText: 'Good morning professors. My research focuses on distributed systems and LLM inference optimization, and I have worked on KV-cache compression during my undergraduate research.',
+      editSource: 'AI',
+    },
+    {
+      seqId: 3,
+      startMs: 47000,
+      endMs: 60000,
+      rawSpeakerId: '1',
+      speakerId: '1',
+      editedText: '你在论文里提到 KV-Cache 稀疏化压缩，在长上下文推理下相比 PagedAttention 主要减少了哪部分显存开销？消融实验怎么做的？',
+      editSource: 'AI',
+    },
+    {
+      seqId: 4,
+      startMs: 62000,
+      endMs: 98000,
+      rawSpeakerId: '3',
+      speakerId: '3',
+      editedText: 'PagedAttention 主要消除碎片化显存浪费，我们的方案在此基础上按注意力权重动态裁剪低贡献 token；消融实验在 16K 长度上对比了吞吐提升与困惑度下降幅度。',
+      editSource: 'MANUAL',
+    },
+    {
+      seqId: 5,
+      startMs: 102000,
+      endMs: 114000,
+      rawSpeakerId: '2',
+      speakerId: '2',
+      editedText: '基础专业课问一个问题：操作系统的虚拟内存里，多级页表和 TLB 是如何配合降低地址翻译开销的？',
+      editSource: 'AI',
+    },
+    {
+      seqId: 6,
+      startMs: 116000,
+      endMs: 142000,
+      rawSpeakerId: '3',
+      speakerId: '3',
+      editedText: '多级页表按需分配避免大连续页表占用物理内存，TLB 缓存高频虚拟页号到物理页框的映射；TLB 命中时无需多级访存，未命中再走页表遍历并回填。',
+      editSource: 'AI',
+    },
+    {
+      seqId: 7,
+      startMs: 146000,
+      endMs: 156000,
+      rawSpeakerId: '0',
+      speakerId: '0',
+      editedText: '最后想了解一下你的读研规划，更倾向于直博还是学硕？对实验室方向有什么期待？',
+      editSource: 'RAW',
+    },
+    {
+      seqId: 8,
+      startMs: 158000,
+      endMs: 176000,
+      rawSpeakerId: '3',
+      speakerId: '3',
+      editedText: '如果方向匹配我愿意考虑直博，希望在系统与 AI 基础设施方向持续做出可落地的开源与论文成果。',
+      editSource: 'AI',
+    },
+  ]
+
+  const gradQas: QaItem[] = [
+    {
+      id: 811,
+      sortOrder: 1,
+      category: '英语口试',
+      question: '请用英文做自我介绍并阐述研究兴趣',
+      answerSummary: '用英文介绍了本科科研经历，聚焦分布式系统与大模型推理优化（KV-Cache 压缩）。',
+      startSeqId: 1,
+      endSeqId: 2,
+      startMs: 3000,
+      endMs: 44000,
+      userNotes: '语速略快，下次在系统性能指标描述上可以更从容。',
+      userReference: 'Key phrase: "reduce memory footprint without degrading long-context accuracy"',
+      isStarred: false,
+      masteryStatus: 'ORGANIZED',
+      source: 'AI',
+      updatedAt: '2026-09-18T11:20:00',
+    },
+    {
+      id: 812,
+      sortOrder: 2,
+      category: '科研项目',
+      question: 'KV-Cache 稀疏化压缩相比 PagedAttention 减少了哪部分显存开销？消融实验如何设计？',
+      answerSummary: '区分了碎片显存与 token 级语义冗余，说明在 16K 上下文上对比了吞吐与 PPL 指标。',
+      startSeqId: 3,
+      endSeqId: 4,
+      startMs: 47000,
+      endMs: 98000,
+      userNotes: '评审老师追问了极端长尾任务上的精度损失，需补充 Needle-in-a-Haystack 数据。',
+      userReference: '论文 Section 4.2 消融表：保留率 40% 下吞吐 +1.6x，PPL 仅上升 0.12。',
+      isStarred: true,
+      masteryStatus: 'TODO',
+      source: 'AI',
+      updatedAt: '2026-09-18T11:25:00',
+    },
+    {
+      id: 813,
+      sortOrder: 3,
+      category: '专业课基础',
+      question: '操作系统中多级页表与 TLB 如何配合降低地址翻译开销？',
+      answerSummary: '阐述了多级页表按需分配空间优势与 TLB 命中快路径、未命中回填机制。',
+      startSeqId: 5,
+      endSeqId: 6,
+      startMs: 102000,
+      endMs: 142000,
+      userNotes: '回答完整，可顺带补充进程切换时 ASID 对 TLB 刷新的优化。',
+      userReference: '',
+      isStarred: false,
+      masteryStatus: 'MASTERED',
+      source: 'AI',
+      updatedAt: '2026-09-18T11:30:00',
+    },
+    {
+      id: 814,
+      sortOrder: 4,
+      category: '综合素质',
+      question: '读研规划与直博/学硕意向确认',
+      answerSummary: '表达了对系统与 AI Infra 方向的长期兴趣及方向匹配下接受直博的意愿。',
+      startSeqId: 7,
+      endSeqId: 8,
+      startMs: 146000,
+      endMs: 176000,
+      userNotes: '面试后已给目标导师发邮件跟进，反馈积极。',
+      userReference: '',
+      isStarred: false,
+      masteryStatus: 'ORGANIZED',
+      source: 'AI',
+      updatedAt: '2026-09-18T11:35:00',
+    },
+  ]
+
   return [
+    {
+      detail: {
+        id: 104,
+        company: '清华大学 计算机系',
+        position: '计算机学硕 / 系统结构',
+        roundName: '预推免综合面试',
+        interviewType: 'GRAD_RECOMMENDATION',
+        expectedSpeakerCount: null,
+        interviewTime: '2026-09-18T09:30:00',
+        resultStatus: 'PASSED',
+        analysisStatus: 'COMPLETED',
+        lastErrorMessage: null,
+        hasAudio: true,
+        audioDurationMs: 180000,
+        audioFileSize: 26_120_000,
+        speakerMapping: { '0': '主考官', '1': '评审老师A', '2': '评审老师B', '3': '考生' },
+        transcriptVersion: 2,
+        qaSourceVersion: 2,
+        transcriptStale: false,
+        qaManuallyModified: true,
+        qaCount: gradQas.length,
+        summaryNotes: '三位评审老师轮番提问，覆盖英文口试、科研消融实验、OS 专业课基础与直博意向。科研细节追问较深，需补齐长上下文极端评测指标。',
+        createdAt: '2026-09-18T10:40:00',
+        updatedAt: '2026-09-18T11:35:00',
+      },
+      latestJob: {
+        id: 404,
+        jobType: 'EXTRACT_QA',
+        status: 'SUCCEEDED',
+        currentStage: 'EXTRACTING',
+        errorMessage: null,
+        startedAt: '2026-09-18T10:50:00',
+        finishedAt: '2026-09-18T10:51:05',
+      },
+      segments: gradSegments,
+      qas: gradQas,
+    },
     {
       detail: {
         id: 101,
         company: '字节跳动',
         position: 'Java 后端开发实习生',
         roundName: '一面',
+        interviewType: 'TECH_JOB',
+        expectedSpeakerCount: 2,
         interviewTime: '2026-12-01T14:00:00',
         resultStatus: 'PASSED',
         analysisStatus: 'COMPLETED',
@@ -321,6 +506,8 @@ function createInitialEntries(): MockInterviewEntry[] {
         company: '美团',
         position: 'Java 后端开发',
         roundName: '二面',
+        interviewType: 'TECH_JOB',
+        expectedSpeakerCount: 2,
         interviewTime: '2026-12-02T10:30:00',
         resultStatus: 'PENDING',
         analysisStatus: 'READY_FOR_EXTRACT',
@@ -356,6 +543,8 @@ function createInitialEntries(): MockInterviewEntry[] {
         company: '蚂蚁集团',
         position: 'Agent 工程实习生',
         roundName: '一面',
+        interviewType: 'TECH_JOB',
+        expectedSpeakerCount: null,
         interviewTime: '2026-12-02T16:00:00',
         resultStatus: 'PENDING',
         analysisStatus: 'PROOFREAD_FAILED',
@@ -414,6 +603,7 @@ export const mockApi = {
         if (kw && !`${d.company} ${d.position} ${d.roundName}`.toLowerCase().includes(kw)) {
           return false
         }
+        if (query.interviewType && d.interviewType !== query.interviewType) return false
         if (query.resultStatus && d.resultStatus !== query.resultStatus) return false
         if (query.analysisStatus && d.analysisStatus !== query.analysisStatus) return false
         return true
@@ -428,6 +618,8 @@ export const mockApi = {
       company: d.company,
       position: d.position,
       roundName: d.roundName,
+      interviewType: d.interviewType,
+      expectedSpeakerCount: d.expectedSpeakerCount,
       interviewTime: d.interviewTime,
       resultStatus: d.resultStatus,
       analysisStatus: d.analysisStatus,
@@ -450,6 +642,8 @@ export const mockApi = {
         company: payload.company,
         position: payload.position,
         roundName: payload.roundName,
+        interviewType: payload.interviewType || 'TECH_JOB',
+        expectedSpeakerCount: payload.expectedSpeakerCount ?? null,
         interviewTime: payload.interviewTime,
         resultStatus: payload.resultStatus || 'PENDING',
         analysisStatus: 'PENDING',
@@ -548,7 +742,10 @@ export const mockApi = {
       if (!store.includes(entry)) return
       entry.detail.analysisStatus = 'READY_FOR_EXTRACT'
       entry.detail.transcriptVersion = Math.max(1, entry.detail.transcriptVersion + 1)
-      entry.detail.speakerMapping = { '0': '面试官', '1': '候选人' }
+      entry.detail.speakerMapping =
+        entry.detail.interviewType === 'GRAD_RECOMMENDATION'
+          ? { '0': '主考官', '1': '考生' }
+          : { '0': '面试官', '1': '候选人' }
       entry.detail.updatedAt = nowIso()
       if (entry.segments.length === 0) {
         entry.segments = [
@@ -706,7 +903,14 @@ export const mockApi = {
         generated.push({
           id: nextQaId++,
           sortOrder: generated.length + 1,
-          category: i === 0 ? '场景设计' : '项目深挖',
+          category:
+            entry.detail.interviewType === 'GRAD_RECOMMENDATION'
+              ? i === 0
+                ? '专业课基础'
+                : '科研项目'
+              : i === 0
+                ? '场景设计'
+                : '项目深挖',
           question: qSeg.editedText.slice(0, 42) + (qSeg.editedText.length > 42 ? '…' : ''),
           answerSummary: aSeg.editedText,
           startSeqId: qSeg.seqId,
@@ -892,14 +1096,18 @@ export const mockApi = {
     await delay(120)
     const entry = findEntry(id)
     const d = entry.detail
+    const isGrad = d.interviewType === 'GRAD_RECOMMENDATION'
     const lines: string[] = [
-      `# ${d.company} · ${d.position}（${d.roundName}）`,
+      `# ${d.company} - ${d.position}（${d.roundName}）${isGrad ? '推免复盘' : '面试复盘'}`,
       '',
-      `- **面试时间**：${d.interviewTime.replace('T', ' ')}`,
-      `- **面试结果**：${d.resultStatus}`,
+      `- **${isGrad ? '院校/院系' : '公司'}**：${d.company}`,
+      `- **${isGrad ? '专业/方向' : '岗位'}**：${d.position}`,
+      `- **${isGrad ? '面试环节' : '轮次'}**：${d.roundName}`,
+      `- **${isGrad ? '复试时间' : '面试时间'}**：${d.interviewTime.replace('T', ' ')}`,
+      `- **${isGrad ? '复试结果' : '面试结果'}**：${d.resultStatus}`,
       `- **问答总数**：${d.qaCount}`,
       '',
-      '## 整场总结',
+      isGrad ? '## 整场复试总结' : '## 整场面试总结',
       d.summaryNotes || '（暂无）',
       '',
       '## 结构化问答复盘',
@@ -911,7 +1119,7 @@ export const mockApi = {
       if (qa.answerSummary) lines.push(`- **原始回答要点**：${qa.answerSummary}`)
       if (qa.userNotes) lines.push(`- **个人复盘笔记**：${qa.userNotes}`)
       if (qa.userReference) {
-        lines.push('- **补充参考 / 代码**：')
+        lines.push(`- **${isGrad ? '参考资料 / 补充要点' : '补充参考 / 代码'}**：`)
         lines.push('```text')
         lines.push(qa.userReference)
         lines.push('```')
@@ -923,7 +1131,7 @@ export const mockApi = {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${d.company}-${d.roundName}-复盘.md`
+    a.download = `${d.company}-${d.roundName}-${isGrad ? '推免复盘' : '复盘'}.md`
     document.body.appendChild(a)
     a.click()
     a.remove()

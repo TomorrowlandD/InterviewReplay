@@ -1,8 +1,10 @@
-import type {
-  AnalysisStatus,
-  MasteryStatus,
-  QaCategory,
-  ResultStatus,
+import {
+  QA_CATEGORIES_BY_TYPE,
+  type AnalysisStatus,
+  type InterviewType,
+  type MasteryStatus,
+  type QaCategory,
+  type ResultStatus,
 } from '@/types/interview'
 
 export const ALLOWED_AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.wav', '.aac', '.flac', '.ogg']
@@ -93,12 +95,103 @@ export const MASTERY_STATUS_META: Record<
   MASTERED: { label: '已掌握', colorClass: 'text-emerald-600', tagType: 'success' },
 }
 
+export interface InterviewSceneMeta {
+  type: InterviewType
+  label: string
+  shortLabel: string
+  badgeClass: string
+  companyLabel: string
+  companyPlaceholder: string
+  positionLabel: string
+  positionPlaceholder: string
+  roundLabel: string
+  roundPlaceholder: string
+  defaultRoundName: string
+  timeLabel: string
+  resultLabel: string
+  passedResultLabel: string
+  summaryLabel: string
+  summaryPlaceholder: string
+  referenceLabel: string
+  referencePlaceholder: string
+  speakerQuickRoles: string[]
+  speakerPlaceholder: string
+  defaultQaCategory: QaCategory
+  categories: QaCategory[]
+  exportSuffix: string
+}
+
+export const INTERVIEW_SCENE_META: Record<InterviewType, InterviewSceneMeta> = {
+  TECH_JOB: {
+    type: 'TECH_JOB',
+    label: '技术求职',
+    shortLabel: '求职',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    companyLabel: '公司名称',
+    companyPlaceholder: '例如：字节跳动',
+    positionLabel: '投递岗位',
+    positionPlaceholder: '例如：Java 后端开发实习生',
+    roundLabel: '面试轮次',
+    roundPlaceholder: '如：一面 / 二面 / HR面',
+    defaultRoundName: '一面',
+    timeLabel: '面试时间',
+    resultLabel: '面试结果',
+    passedResultLabel: '通过',
+    summaryLabel: '整场面试总结与反问情报',
+    summaryPlaceholder: '记录整体体感、反问环节获取的团队与业务情报、下轮准备重点...',
+    referenceLabel: '补充题干 / 代码片段 / 参考思路',
+    referencePlaceholder: '可选：贴入算法题干、SQL 或参考答案要点',
+    speakerQuickRoles: ['面试官', '候选人'],
+    speakerPlaceholder: '如：面试官 / 候选人',
+    defaultQaCategory: '基础知识',
+    categories: QA_CATEGORIES_BY_TYPE.TECH_JOB,
+    exportSuffix: '复盘',
+  },
+  GRAD_RECOMMENDATION: {
+    type: 'GRAD_RECOMMENDATION',
+    label: '推免面试',
+    shortLabel: '推免',
+    badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
+    companyLabel: '目标院校 / 院系',
+    companyPlaceholder: '例如：清华大学 计算机系',
+    positionLabel: '报考专业 / 研究方向',
+    positionPlaceholder: '例如：计算机学硕 / 系统结构',
+    roundLabel: '面试环节',
+    roundPlaceholder: '如：夏令营 / 预推免 / 导师面 / 英语口试',
+    defaultRoundName: '综合面试',
+    timeLabel: '复试时间',
+    resultLabel: '复试结果',
+    passedResultLabel: '通过（优营/拟录取）',
+    summaryLabel: '整场复试总结与导师情报',
+    summaryPlaceholder: '记录整体表现体感、老师关注的研究方向、英语/专业课薄弱点、导师意向与后续联系跟进...',
+    referenceLabel: '补充参考资料 / 英文表达 / 论文要点',
+    referencePlaceholder: '可选：贴入英文表达润色、专业课推导要点或论文核心结论',
+    speakerQuickRoles: ['主考官', '评审老师', '考生'],
+    speakerPlaceholder: '如：主考官 / 评审老师 / 考生',
+    defaultQaCategory: '专业课基础',
+    categories: QA_CATEGORIES_BY_TYPE.GRAD_RECOMMENDATION,
+    exportSuffix: '推免复盘',
+  },
+}
+
+export function getSceneMeta(type?: InterviewType | null): InterviewSceneMeta {
+  return INTERVIEW_SCENE_META[type === 'GRAD_RECOMMENDATION' ? 'GRAD_RECOMMENDATION' : 'TECH_JOB']
+}
+
+export function formatSpeakerCount(count: number | null | undefined): string {
+  return count == null ? '自动识别' : `${count} 人`
+}
+
 export const CATEGORY_STYLE: Record<QaCategory, string> = {
   自我介绍: 'bg-slate-100 text-slate-700 border-slate-200',
   项目深挖: 'bg-indigo-50 text-indigo-700 border-indigo-200',
   基础知识: 'bg-sky-50 text-sky-700 border-sky-200',
   场景设计: 'bg-violet-50 text-violet-700 border-violet-200',
   编程算法: 'bg-amber-50 text-amber-800 border-amber-200',
+  英语口试: 'bg-cyan-50 text-cyan-700 border-cyan-200',
+  科研项目: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  专业课基础: 'bg-sky-50 text-sky-700 border-sky-200',
+  综合素质: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
   反问: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   其他: 'bg-gray-100 text-gray-600 border-gray-200',
 }

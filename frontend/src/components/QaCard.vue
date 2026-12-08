@@ -91,7 +91,7 @@
         </div>
         <div>
           <el-button size="small" link type="primary" @click="startInlineEdit">
-            {{ qa.userNotes || qa.userReference ? '修改笔记 / 补充参考' : '+ 添加复盘笔记或参考代码' }}
+            {{ qa.userNotes || qa.userReference ? '修改笔记 / 补充参考' : '+ 添加复盘笔记或参考资料' }}
           </el-button>
         </div>
       </div>

@@ -1,3 +1,5 @@
+export type InterviewType = 'TECH_JOB' | 'GRAD_RECOMMENDATION'
+
 export type ResultStatus = 'PENDING' | 'PASSED' | 'FAILED'
 
 export type AnalysisStatus =
@@ -28,18 +30,35 @@ export type QaCategory =
   | '基础知识'
   | '场景设计'
   | '编程算法'
+  | '英语口试'
+  | '科研项目'
+  | '专业课基础'
+  | '综合素质'
   | '反问'
   | '其他'
 
-export const QA_CATEGORIES: QaCategory[] = [
-  '自我介绍',
-  '项目深挖',
-  '基础知识',
-  '场景设计',
-  '编程算法',
-  '反问',
-  '其他',
-]
+export const QA_CATEGORIES_BY_TYPE: Record<InterviewType, QaCategory[]> = {
+  TECH_JOB: [
+    '自我介绍',
+    '项目深挖',
+    '基础知识',
+    '场景设计',
+    '编程算法',
+    '反问',
+    '其他',
+  ],
+  GRAD_RECOMMENDATION: [
+    '自我介绍',
+    '英语口试',
+    '科研项目',
+    '专业课基础',
+    '综合素质',
+    '反问',
+    '其他',
+  ],
+}
+
+export const QA_CATEGORIES: QaCategory[] = QA_CATEGORIES_BY_TYPE.TECH_JOB
 
 export const ERROR_CODES = {
   OK: 0,
@@ -68,6 +87,8 @@ export interface InterviewSummary {
   company: string
   position: string
   roundName: string
+  interviewType: InterviewType
+  expectedSpeakerCount: number | null
   interviewTime: string
   resultStatus: ResultStatus
   analysisStatus: AnalysisStatus
@@ -82,6 +103,8 @@ export interface InterviewDetail {
   company: string
   position: string
   roundName: string
+  interviewType: InterviewType
+  expectedSpeakerCount: number | null
   interviewTime: string
   resultStatus: ResultStatus
   analysisStatus: AnalysisStatus
@@ -104,6 +127,8 @@ export interface CreateInterviewPayload {
   company: string
   position: string
   roundName: string
+  interviewType?: InterviewType
+  expectedSpeakerCount?: number | null
   interviewTime: string
   resultStatus?: ResultStatus
 }
@@ -275,6 +300,7 @@ export interface UpdateQaPayload {
 
 export interface ListInterviewsQuery {
   keyword?: string
+  interviewType?: InterviewType | ''
   resultStatus?: ResultStatus | ''
   analysisStatus?: AnalysisStatus | ''
   page?: number

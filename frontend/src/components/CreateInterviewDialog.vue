@@ -19,32 +19,59 @@
       class="space-y-1"
     >
       <div class="grid grid-cols-2 gap-4">
-        <el-form-item label="公司名称" prop="company">
-          <el-input v-model="form.company" placeholder="例如：字节跳动" maxlength="128" />
+        <el-form-item label="面试场景" prop="interviewType">
+          <el-radio-group v-model="form.interviewType" @change="handleSceneChange">
+            <el-radio-button value="TECH_JOB">技术求职</el-radio-button>
+            <el-radio-button value="GRAD_RECOMMENDATION">推免面试</el-radio-button>
+          </el-radio-group>
         </el-form-item>
-        <el-form-item label="投递岗位" prop="position">
-          <el-input v-model="form.position" placeholder="例如：Java 后端开发实习生" maxlength="128" />
+
+        <el-form-item label="说话人数（ASR 分离，建档后不可修改）">
+          <div class="flex items-center gap-2">
+            <el-radio-group v-model="speakerMode" size="small">
+              <el-radio-button value="auto">自动识别</el-radio-button>
+              <el-radio-button value="manual">手动指定</el-radio-button>
+            </el-radio-group>
+            <el-input-number
+              v-if="speakerMode === 'manual'"
+              v-model="manualSpeakerCount"
+              :min="2"
+              :max="20"
+              size="small"
+              controls-position="right"
+              class="!w-24"
+            />
+          </div>
+        </el-form-item>
+      </div>
+
+      <div class="grid grid-cols-2 gap-4">
+        <el-form-item :label="sceneMeta.companyLabel" prop="company">
+          <el-input v-model="form.company" :placeholder="sceneMeta.companyPlaceholder" maxlength="128" />
+        </el-form-item>
+        <el-form-item :label="sceneMeta.positionLabel" prop="position">
+          <el-input v-model="form.position" :placeholder="sceneMeta.positionPlaceholder" maxlength="128" />
         </el-form-item>
       </div>
 
       <div class="grid grid-cols-3 gap-4">
-        <el-form-item label="面试轮次" prop="roundName">
-          <el-input v-model="form.roundName" placeholder="如：一面 / 二面 / HR面" maxlength="64" />
+        <el-form-item :label="sceneMeta.roundLabel" prop="roundName">
+          <el-input v-model="form.roundName" :placeholder="sceneMeta.roundPlaceholder" maxlength="64" />
         </el-form-item>
-        <el-form-item label="面试时间" prop="interviewTime">
+        <el-form-item :label="sceneMeta.timeLabel" prop="interviewTime">
           <el-date-picker
             v-model="form.interviewTime"
             type="datetime"
             format="YYYY-MM-DD HH:mm"
             value-format="YYYY-MM-DDTHH:mm:ss"
-            placeholder="选择面试时间"
+            placeholder="选择时间"
             class="!w-full"
           />
         </el-form-item>
-        <el-form-item label="面试结果" prop="resultStatus">
+        <el-form-item :label="sceneMeta.resultLabel" prop="resultStatus">
           <el-select v-model="form.resultStatus" class="!w-full">
             <el-option label="等待结果" value="PENDING" />
-            <el-option label="通过" value="PASSED" />
+            <el-option :label="sceneMeta.passedResultLabel" value="PASSED" />
             <el-option label="未通过" value="FAILED" />
           </el-select>
         </el-form-item>
@@ -161,8 +188,8 @@ import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import { interviewApi, isDemoMode } from '@/api/interviews'
-import type { ResultStatus } from '@/types/interview'
-import { validateAudioFile } from '@/utils/format'
+import type { InterviewType, ResultStatus } from '@/types/interview'
+import { getSceneMeta, INTERVIEW_SCENE_META, validateAudioFile } from '@/utils/format'
 import { uploadAudioMultipart } from '@/utils/multipartUploader'
 
 const props = defineProps<{
@@ -251,6 +278,7 @@ function defaultDateTime(): string {
 }
 
 const form = reactive({
+  interviewType: 'TECH_JOB' as InterviewType,
   company: '',
   position: '',
   roundName: '一面',
@@ -258,22 +286,42 @@ const form = reactive({
   resultStatus: 'PENDING' as ResultStatus,
 })
 
-const rules: FormRules = {
-  company: [{ required: true, message: '请输入公司名称', trigger: 'blur' }],
-  position: [{ required: true, message: '请输入投递岗位', trigger: 'blur' }],
-  roundName: [{ required: true, message: '请输入面试轮次', trigger: 'blur' }],
-  interviewTime: [{ required: true, message: '请选择面试时间', trigger: 'change' }],
+const speakerMode = ref<'auto' | 'manual'>('auto')
+const manualSpeakerCount = ref<number>(2)
+
+const sceneMeta = computed(() => getSceneMeta(form.interviewType))
+
+const rules = computed<FormRules>(() => ({
+  company: [{ required: true, message: `请输入${sceneMeta.value.companyLabel}`, trigger: 'blur' }],
+  position: [{ required: true, message: `请输入${sceneMeta.value.positionLabel}`, trigger: 'blur' }],
+  roundName: [{ required: true, message: `请输入${sceneMeta.value.roundLabel}`, trigger: 'blur' }],
+  interviewTime: [{ required: true, message: `请选择${sceneMeta.value.timeLabel}`, trigger: 'change' }],
+}))
+
+function handleSceneChange(val: string | number | boolean | undefined) {
+  const nextType = (val === 'GRAD_RECOMMENDATION' ? 'GRAD_RECOMMENDATION' : 'TECH_JOB') as InterviewType
+  const defaultRounds = new Set([
+    INTERVIEW_SCENE_META.TECH_JOB.defaultRoundName,
+    INTERVIEW_SCENE_META.GRAD_RECOMMENDATION.defaultRoundName,
+    '',
+  ])
+  if (defaultRounds.has(form.roundName.trim())) {
+    form.roundName = INTERVIEW_SCENE_META[nextType].defaultRoundName
+  }
 }
 
 watch(
   () => props.visible,
   (val) => {
     if (val) {
+      form.interviewType = 'TECH_JOB'
       form.company = ''
       form.position = ''
       form.roundName = '一面'
       form.interviewTime = defaultDateTime()
       form.resultStatus = 'PENDING'
+      speakerMode.value = 'auto'
+      manualSpeakerCount.value = 2
       selectedFile.value = null
       uploadPhase.value = 'idle'
       uploadPercent.value = 0
@@ -351,6 +399,8 @@ async function handleSubmit() {
         company: form.company.trim(),
         position: form.position.trim(),
         roundName: form.roundName.trim(),
+        interviewType: form.interviewType,
+        expectedSpeakerCount: speakerMode.value === 'manual' ? manualSpeakerCount.value : null,
         interviewTime: form.interviewTime,
         resultStatus: form.resultStatus,
       })
