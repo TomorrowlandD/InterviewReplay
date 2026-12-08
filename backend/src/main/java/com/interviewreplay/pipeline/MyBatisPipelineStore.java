@@ -606,8 +606,11 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (expectedVersion == null && isJobCancelled(jobId)) {
             return false;
         }
+        if (!markJobSucceeded(jobId, expectedVersion, 0, 0, finishedAt)) {
+            return false;
+        }
         replaceTranscriptSegments(interviewId, segments);
-        return markJobSucceeded(jobId, expectedVersion, 0, 0, finishedAt);
+        return true;
     }
 
     @Override
@@ -646,8 +649,11 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (expectedVersion == null && isJobCancelled(jobId)) {
             return false;
         }
+        if (!updateJobStage(jobId, expectedVersion, JobStage.PROOFREADING)) {
+            return false;
+        }
         replaceTranscriptSegments(interviewId, segments);
-        return updateJobStage(jobId, expectedVersion, JobStage.PROOFREADING);
+        return true;
     }
 
     private void replaceTranscriptSegments(Long interviewId, List<TranscriptSegment> segments) {
@@ -692,8 +698,11 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (expectedVersion == null && isJobCancelled(jobId)) {
             return false;
         }
+        if (!updateJobStage(jobId, expectedVersion, JobStage.PROOFREADING)) {
+            return false;
+        }
         replaceTranscriptSegments(interviewId, segments);
-        return updateJobStage(jobId, expectedVersion, JobStage.PROOFREADING);
+        return true;
     }
 
     @Override
@@ -728,6 +737,9 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (expectedVersion == null && isJobCancelled(jobId)) {
             return false;
         }
+        if (!markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt)) {
+            return false;
+        }
         if (patches != null) {
             for (TranscriptPatch patch : patches) {
                 boolean hasSpeaker = patch.speakerId() != null && !patch.speakerId().isBlank();
@@ -749,7 +761,7 @@ public class MyBatisPipelineStore implements PipelineStore {
                 transcriptSegmentMapper.update(null, wrapper);
             }
         }
-        return markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt);
+        return true;
     }
 
     @Override
@@ -789,6 +801,9 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (expectedVersion == null && isJobCancelled(jobId)) {
             return false;
         }
+        if (!markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt)) {
+            return false;
+        }
         List<Long> existingQaIds = interviewQaMapper.selectList(new LambdaQueryWrapper<InterviewQa>()
                         .select(InterviewQa::getId)
                         .eq(InterviewQa::getInterviewId, interviewId))
@@ -801,7 +816,7 @@ public class MyBatisPipelineStore implements PipelineStore {
         for (InterviewQa qa : newQas) {
             interviewQaMapper.insert(qa);
         }
-        return markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt);
+        return true;
     }
 
     private boolean isJobCancelled(Long jobId) {
