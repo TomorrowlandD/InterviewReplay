@@ -29,8 +29,12 @@ frontend/dist/
 frontend/.vite/
 *.local
 
-# Personal study notes (local only)
+# Local-only design docs, benchmarks, notes & agent rules
 notes/
+docs/
+benchmarks/
+spike/
+AGENTS.md
 
 # IDE & OS
 .idea/
