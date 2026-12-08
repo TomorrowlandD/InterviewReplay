@@ -2,17 +2,21 @@
 
 # InterviewReplay
 
+<p>
+  <img src="https://img.shields.io/badge/Java-21-ED8B00?style=flat-square" alt="Java 21" />
+  <img src="https://img.shields.io/badge/Spring%20Boot-3.4.13-6DB33F?style=flat-square" alt="Spring Boot 3.4.13" />
+  <img src="https://img.shields.io/badge/Vue-3-4FC08D?style=flat-square" alt="Vue 3" />
+  <img src="https://img.shields.io/badge/MySQL-8-4479A1?style=flat-square" alt="MySQL 8" />
+  <img src="https://img.shields.io/badge/Redis-7-DC382D?style=flat-square" alt="Redis 7" />
+  <img src="https://img.shields.io/badge/RocketMQ-5.3.1-D77310?style=flat-square" alt="RocketMQ 5.3.1" />
+  <img src="https://img.shields.io/badge/License-MIT-007EC6?style=flat-square" alt="License MIT" />
+</p>
+
 **面向技术岗求职者的面试录音结构化复盘与个人知识沉淀工具**
 
 将几十分钟的面试录音转化为**可精准回听、可人工校对、可结构化复盘、可一键导出 Markdown** 的个人面试档案。
 
-<p>
-  <img src="https://img.shields.io/badge/Java-21-ED8B00?style=flat" alt="Java 21" />
-  <img src="https://img.shields.io/badge/Spring%20Boot-3.4.13-6DB33F?style=flat" alt="Spring Boot 3.4.13" />
-  <img src="https://img.shields.io/badge/Vue-3-4FC08D?style=flat" alt="Vue 3" />
-  <img src="https://img.shields.io/badge/MySQL-8-4479A1?style=flat" alt="MySQL 8" />
-  <img src="https://img.shields.io/badge/License-MIT-007EC6?style=flat" alt="License MIT" />
-</p>
+**[在线体验 Demo](https://tomorrowlandd.github.io/demos/interview-replay/#/)** · 内置演示数据，无需注册或配置 API Key
 
 </div>
 
@@ -20,58 +24,206 @@
 
 ## 项目预览
 
-> 🚧 界面截图与演示动图占位，待验收完成后补充。
+**面试复盘详情页（音文三向联动）**
 
-<!--
-![面试档案列表页](docs/assets/preview-list.png)
-![面试复盘详情页（音文三向联动）](docs/assets/preview-detail.png)
--->
+![面试复盘详情页（音文三向联动）](assets/preview-detail.png)
+
+**面试档案列表页**
+
+![面试档案列表页](assets/preview-list.png)
+
+> 本地可通过 `http://127.0.0.1:5173/?demo` 无需启动后端与中间件即可体验前端交互。
+
+上传面试录音后，系统自动完成音频转码、长音频说话人分离转写与 LLM 局部纠错，并停留在人工审阅态；用户可在详情页进行**播放器 ↔ 逐字稿 ↔ 问答卡片**三向联动回听与微调，再手动触发结构化问答提取，补充个人复盘笔记并导出为标准 Markdown 文档。
+
+---
+
+## 核心功能与工程设计
+
+面试长音频处理天然是**大文件上传、长耗时异步执行、外部 AI 调用成本敏感、人工复盘资产不可丢失**的典型场景。InterviewReplay 围绕这四个痛点设计了四层核心能力：
+
+### 🎙️ 半自动结构化复盘工作流
+
+> 坚持「强信息整理，弱智能评价」，由 AI 产出高效初稿，把最终修订权与复盘资产留给用户。
+
+- **两阶段半自动流程** — 上传后自动执行 `转码 → ASR 转写 → LLM 局部纠错` 并停在人工审阅态，用户按需微调逐字稿后再触发问答提取，避免源文误差直接放大到问答结果。
+- **人工资产保护与原子替换** — LLM 纠错不覆盖人工修改过的逐字稿；重新提取问答期间旧问答与笔记保持可读，新结果校验通过后原子替换，提取失败时保留原有问答与笔记。
+- **音文三向联动与一键导出** — 问答基于段落锚点精准映射音频时间戳，点击任意段落或问答即可跳转原声；支持一键导出 Markdown 及彻底清理关联文本与私有 OSS 对象。
+
+### 📤 大文件可靠直传链路
+
+> 让大体积录音绕过应用服务器直传对象存储，弱网中断可续传、单片失败可重试。
+
+- **分片直传私有 OSS** — 后端按分片签发短时效预签名 URL（默认 5 MB 分片、最大支持 2 GB），前端通过 Web Worker 计算文件摘要并直传阿里云 OSS，降低应用服务器带宽与内存占用。
+- **断点续传与单片重试** — 上传会话状态持久化于 MySQL，页面刷新或网络中断后仅续传未完成分片，单片失败可独立重试。
+- **上传合并异常恢复** — 针对分片合并阶段因服务异常中断的会话，支持自动核对 OSS 状态并完成收尾或安全回滚。
+
+### ⚡ 异步削峰与内容级去重
+
+> 业务请求提交即返回，长短耗时任务异步解耦，支持相同音频的解析结果复用。
+
+- **双模式异步派发** — 默认支持轻量级本地有界线程池（仅需 MySQL 即可运行）；开启 RocketMQ 模式后，通过双 Topic 实现长短任务隔离，并配套发送补偿与死信队列兜底。
+- **任务状态机与并发控制** — 基于数据库 CAS 实现任务状态安全流转，保证并发提交与重试场景下状态一致。
+- **内容级去重与解析结果复用** — 基于音频内容摘要与 Redisson 分布式锁协调并发上传，命中历史成功记录时直接复用已有对象与解析结果，避免重复调用外部计费服务。
+
+### 🛡️ 限流容错与阶段级断点恢复
+
+> 保护系统入口与外部 API 配额预算，服务异常或重启时从最近成功阶段续跑。
+
+- **双层令牌桶限流** — 基于 Redis + Lua 实现原子令牌桶，分别对高频写接口入口与外部 ASR/LLM 调用出口施加限流保护。
+- **外部调用容错重试** — 对外部服务异常进行可重试/不可重试分类，仅对网络抖动、限流与服务端临时故障执行指数退避重试。
+- **Checkpoint 与过期任务回收** — 流水线按阶段持久化 Checkpoint，结合任务租约与过期任务回收机制，服务重启或节点异常后自动从最近成功阶段续跑，减少重复计算。
+
+---
+
+## 业务流程
+
+```mermaid
+flowchart LR
+    A["上传面试录音<br/>(分片直传 OSS)"] --> B["音频规范化转码<br/>(FFmpeg)"]
+    B --> C["长音频转写<br/>(ASR + 说话人分离)"]
+    C --> D["LLM 局部纠错"]
+    D --> E["人工审阅与微调<br/>(音文三向联动)"]
+    E --> F["手动触发问答提取<br/>(LLM 结构化整理)"]
+    F --> G["复盘笔记沉淀<br/>与 Markdown 导出"]
+```
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart TB
+    subgraph Client["前端工作台 (Vue 3 + TypeScript)"]
+        UI["档案列表 / 复盘详情 / 音文联动"]
+        Uploader["分片直传客户端 (Web Worker MD5)"]
+    end
+
+    subgraph Backend["后端服务 (Java 21 + Spring Boot 3)"]
+        API["REST API 与入口限流"]
+        Biz["核心业务服务<br/>(档案 / 上传会话 / 逐字稿 / 问答 / 导出)"]
+        Pipeline["异步分析流水线<br/>(任务状态机 / Checkpoint / 过期任务回收)"]
+        Integration["外部服务集成层<br/>(出口限流 + 分类重试)"]
+    end
+
+    subgraph Infra["数据与中间件"]
+        MySQL["MySQL 8<br/>(业务数据 / 任务状态 / Checkpoint)"]
+        Redis["Redis 7 + Redisson<br/>(双层令牌桶 / 内容去重锁)"]
+        MQ["RocketMQ 5.3.1<br/>(双 Topic 异步调度 / DLQ)"]
+        OSS["阿里云 OSS<br/>(私有 Bucket)"]
+    end
+
+    subgraph External["音视频与外部 AI 服务"]
+        FFmpeg["FFmpeg 本地转码"]
+        ASR["阿里云百炼 Paraformer-v2"]
+        LLM["DeepSeek API"]
+    end
+
+    UI --> API
+    Uploader --> API
+    Uploader -. "分片预签名直传" .-> OSS
+    API --> Biz
+    Biz --> MySQL
+    Biz --> MQ
+    MQ --> Pipeline
+    Pipeline --> MySQL
+    Pipeline --> Redis
+    Pipeline --> Integration
+    API --> Redis
+    Integration --> OSS
+    Integration --> FFmpeg
+    Integration --> ASR
+    Integration --> LLM
+```
 
 ---
 
 ## 技术栈
 
 | 层次 | 技术选型 | 说明 |
-| --- | --- | --- |
-| **后端核心** | Java 21 + Spring Boot 3.4.13 + Maven | REST API、参数校验、全局异常处理、模块化单体编排 |
-| **数据持久层** | MyBatis-Plus 3.5 + MySQL 8 | 面试档案、异步任务状态、逐字稿（原稿与修订）、结构化问答 |
-| **异步与可靠性** | Spring 有界线程池 + DB 状态机 + 启动自愈 | 事务提交后派发、重提原子替换、服务重启自动恢复或转为可重试失败 |
-| **存储与音视频** | 阿里云 OSS（私有 Bucket）+ FFmpeg | 私有对象存储与临时签名 URL 播放、音频单声道 16kHz 规范化转码 |
-| **外部 AI 服务** | 阿里云百炼 Paraformer-v2 + DeepSeek | 异步长音频转写与说话人分离、增量 Patch 逐字稿纠错、扁平问答提取 |
-| **前端界面** | Vue 3 + Vite + TypeScript + Element Plus + Tailwind CSS | 面试档案列表页、面试复盘详情页（音文三向联动 + 独立 Demo 模式） |
+| :--- | :--- | :--- |
+| **前端界面** | Vue 3.5 + Vite 6 + TypeScript + Element Plus + Tailwind CSS + SparkMD5 | 双页面工作台、音文三向联动、Web Worker 分片直传、独立 Demo 模式 |
+| **后端核心** | Java 21 + Spring Boot 3.4.13 + MyBatis-Plus 3.5 | REST API、参数校验、任务状态机与模块化单体编排 |
+| **数据与存储** | MySQL 8 + 阿里云 OSS（私有 Bucket） | 档案/任务/逐字稿/问答/上传会话持久化、私有存储分片直传与动态签名播放 |
+| **异步与调度** | RocketMQ 5.3.1 / Spring 有界线程池 | 双模式异步派发、双 Topic 长短任务隔离、发送补偿、死信队列与断点恢复 |
+| **分布式协调与容错** | Redis 7 + Redisson 3.45 | 分布式内容去重锁、Redis + Lua 双层令牌桶限流、外部异常分类与指数退避重试 |
+| **音视频与 AI** | FFmpeg + 阿里云百炼 Paraformer-v2 + DeepSeek | 音频 16kHz 单声道转码、长音频转写与说话人分离、LLM 局部纠错与问答提取 |
+| **本地编排** | Docker Compose | 支持仅启动 MySQL（轻量模式）或一键拉起 MySQL + Redis + RocketMQ（完整模式） |
 
 ---
 
 ## 本地运行
 
-### 1. 环境要求
-- JDK 21、Maven 3.8+
-- Node.js 20+（npm）
-- Docker & Docker Compose（用于运行本地 MySQL 8）
-- FFmpeg（包含 `ffmpeg` 与 `ffprobe`）
+### 环境要求
 
-### 2. 配置环境变量
-复制 `.env.example` 为根目录 `.env` 并填入本地 MySQL、阿里云 OSS 私有 Bucket、百炼与 DeepSeek 配置：
+| 组件 | 要求 | 说明 |
+| :--- | :--- | :--- |
+| JDK | 21 | 后端编译与运行环境 |
+| Maven | 3.8+ | 后端构建与测试 |
+| Node.js | 20+ | 前端依赖安装与 Vite 开发服务器 |
+| Docker | Compose v2 | 启动本地 MySQL 8（及可选 Redis 7、RocketMQ 5.3.1） |
+| FFmpeg | 需包含 `ffmpeg` 与 `ffprobe` | 音频规范化转码与时长探测 |
+
+建议先确认本机基础命令可用：
+
+```bash
+java -version
+mvn -version
+node -version
+docker compose version
+ffmpeg -version
+```
+
+### 1. 配置环境变量
 
 ```bash
 cp .env.example .env
 ```
 
-> 密钥文件 `.env` 已加入 `.gitignore`，严禁提交至 Git 仓库。若本机 `3306` 端口被占用，可将 `.env` 中的 `MYSQL_PORT` 调整为 `3307`。
+编辑根目录 `.env`，填入本地 `MYSQL_PASSWORD` 以及阿里云 OSS（私有 Bucket）、阿里云百炼（`DASHSCOPE_API_KEY`）与 DeepSeek（`DEEPSEEK_API_KEY`）配置。
 
-### 3. 启动 MySQL 8
-```bash
-docker compose up -d
-```
+> 密钥文件 `.env` 已加入 `.gitignore`，严禁提交到 Git 仓库。后端与本地中间件默认仅绑定 `127.0.0.1`。
 
-### 4. 启动后端服务（默认监听 `127.0.0.1:8080`）
+### 2. 启动本地基础设施
+
+项目支持**轻量开箱**与**完整中间件**两种运行模式，按需选择其一即可：
+
+- **模式 A：轻量模式（仅 MySQL 8，使用本地有界线程池，适合快速体验）**
+
+  ```bash
+  docker compose up -d
+  ```
+
+- **模式 B：完整模式（MySQL 8 + Redis 7 + RocketMQ 5.3.1，启用 MQ 调度、去重与限流）**
+
+  ```bash
+  docker compose --profile mq up -d
+  ```
+
+  在 `.env` 中开启对应开关（或作为启动环境变量传入）：
+
+  ```dotenv
+  ANALYSIS_DISPATCHER_MODE=rocketmq
+  ANALYSIS_DEDUP_ENABLED=true
+  ANALYSIS_RATE_LIMIT_ENABLED=true
+  ```
+
+### 3. 启动后端服务（默认监听 `127.0.0.1:8080`）
+
 ```bash
 cd backend
-mvn test          # 运行全部单元与回归测试（Mock 外部服务，不消耗计费 API）
+mvn test             # 运行单元与核心回归测试（Mock 外部服务，不消耗计费 API）
 mvn spring-boot:run
 ```
 
-### 5. 启动前端界面（默认监听 `127.0.0.1:5173`）
+启动后会自动执行 `db/schema.sql` 初始化数据表，可另开终端确认接口可用：
+
+```bash
+curl http://127.0.0.1:8080/api/v1/interviews
+```
+
+### 4. 启动前端界面（默认监听 `127.0.0.1:5173`）
+
 ```bash
 cd frontend
 npm ci
@@ -79,8 +231,24 @@ npm run dev
 ```
 
 打开浏览器访问：
-- **完整模式（连接本地后端）**：`http://127.0.0.1:5173/`
-- **独立 Demo 模式（无需启动后端与 MySQL，内置模拟数据与可播放音频）**：`http://127.0.0.1:5173/?demo`
+- **正常模式（连接本地后端）**：`http://127.0.0.1:5173/`
+- **独立 Demo 模式（无需启动后端与中间件，内置模拟数据与可播放音频）**：`http://127.0.0.1:5173/?demo`
+
+### 常见问题
+
+| 现象 | 处理方式 |
+| :--- | :--- |
+| MySQL `3306` 端口冲突 | 在 `.env` 中将 `MYSQL_PORT` 改为 `3307` 后重新执行 `docker compose up -d` |
+| 启用完整模式后连不上 Redis 或 RocketMQ | 执行 `docker compose --profile mq ps` 确认 `redis`、`rmq-namesrv`、`rmq-broker` 均处于运行状态 |
+| 上传音频后转码失败 | 确认 `ffmpeg` 与 `ffprobe` 已加入系统 `PATH` 且在终端可直接执行 |
+| 前端直传 OSS 报 CORS 或签名错误 | 检查 OSS 私有 Bucket 是否放行本机前端源（`PUT`、`ETag` 暴露头）以及 `.env` 中 `OSS_ENDPOINT` / AK 配置 |
+| ASR 或问答提取报鉴权失败 | 检查 `.env` 中的 `DASHSCOPE_API_KEY`、`DEEPSEEK_API_KEY` 及模型名称，修改后重启后端 |
+
+停止本地容器（保留持久化卷数据）：
+
+```bash
+docker compose --profile mq down
+```
 
 ---
 
@@ -88,33 +256,36 @@ npm run dev
 
 ```text
 InterviewReplay/
-├── backend/                          # Java 21 + Spring Boot 3 后端工程
-│   ├── pom.xml
+├── backend/                     # Java 21 + Spring Boot 3 后端服务
+│   └── src/main/java/com/interviewreplay/
+│       ├── controller/          # REST API 控制器
+│       ├── service/             # 档案、分片上传、逐字稿、问答与导出业务
+│       ├── pipeline/            # 异步调度、任务状态机、内容去重与断点恢复
+│       ├── resilience/          # 双层令牌桶限流与外部调用容错重试
+│       ├── integration/         # 外部服务集成层（OSS / FFmpeg / ASR / LLM）
+│       ├── entity/ & mapper/    # 数据模型、DTO/VO 与持久化层
+│       └── common/ & config/    # 统一响应、错误码、枚举与配置项
+├── frontend/                    # Vue 3 + Vite + TypeScript 前端工作台
 │   └── src/
-│       ├── main/
-│       │   ├── java/com/interviewreplay/
-│       │   │   ├── common/           # 统一响应、业务错误码、状态与领域枚举、全局异常
-│       │   │   ├── config/           # MyBatis-Plus、CORS、外部服务属性配置
-│       │   │   ├── controller/       # REST API 控制器
-│       │   │   ├── entity/           # 数据库实体与 DTO / VO
-│       │   │   ├── integration/      # 外部慢 IO 隔离层（OSS / FFmpeg / ASR / LLM）
-│       │   │   ├── mapper/           # MyBatis-Plus Mapper
-│       │   │   ├── pipeline/         # 异步流水线、有界线程池、阶段执行器与启动自愈
-│       │   │   └── service/          # 档案、音频、逐字稿、问答、彻底删除与导出业务
-│       │   └── resources/
-│       │       ├── application.yml
-│       │       └── db/schema.sql     # MySQL 8 四张核心表 DDL
-│       └── test/                     # 单元、切片与核心回归测试（及手动 OSS 连通性自检）
-├── frontend/                         # Vue 3 + Vite + TypeScript 前端工程
-│   └── src/
-│       ├── api/                      # REST API 客户端与独立 Demo/Mock 数据层
-│       ├── components/               # 播放器、逐字稿双模式编辑、问答卡片、新建弹窗
-│       ├── router/                   # 双页面路由
-│       ├── types/                    # 与后端契约对齐的 TypeScript 类型定义
-│       ├── utils/                    # 时间格式化、文件校验与状态元数据
-│       └── views/                    # 面试档案列表页、面试复盘详情页
-├── spike/                            # 前期技术可行性验证脚本（本地音频与输出已忽略）
-├── docker-compose.yml                # 本地 MySQL 8 容器编排
-├── .env.example                      # 环境变量模板
+│       ├── views/               # 面试档案列表页、面试复盘详情页
+│       ├── components/          # 播放器、逐字稿编辑器、问答卡片、分片上传弹窗
+│       ├── api/ & types/        # 接口客户端、独立 Demo 数据层与类型定义
+│       └── utils/ & workers/    # 分片直传、断点续传与 Web Worker MD5 计算
+├── docker/                      # 本地中间件配置（RocketMQ Broker 配置）
+├── docker-compose.yml           # MySQL / Redis / RocketMQ 编排文件
+├── .env.example                 # 环境变量模板
 └── README.md
 ```
+
+---
+
+## 隐私与计费提示
+
+- 面试录音属于个人敏感数据，默认所有服务均仅绑定本机 `127.0.0.1` 运行。
+- 音频转写与问答提取需调用第三方对象存储、ASR 与大模型 API，将产生相应的外部服务费用；运行 `mvn test` 默认全部 Mock 外部依赖，不消耗任何计费额度。
+
+---
+
+## License
+
+本项目基于 [MIT License](LICENSE) 开源。
