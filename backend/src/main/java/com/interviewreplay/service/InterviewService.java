@@ -8,6 +8,7 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.CleanupStatus;
 import com.interviewreplay.common.ErrorCode;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.ResultStatus;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.entity.dto.CreateInterviewRequest;
@@ -50,7 +51,12 @@ public class InterviewService {
             String trimmed = effective.keyword().trim();
             wrapper.and(w -> w.like(InterviewRecord::getCompany, trimmed)
                     .or()
-                    .like(InterviewRecord::getPosition, trimmed));
+                    .like(InterviewRecord::getPosition, trimmed)
+                    .or()
+                    .like(InterviewRecord::getRoundName, trimmed));
+        }
+        if (effective.interviewType() != null) {
+            wrapper.eq(InterviewRecord::getInterviewType, effective.interviewType());
         }
         if (effective.resultStatus() != null) {
             wrapper.eq(InterviewRecord::getResultStatus, effective.resultStatus());
@@ -76,6 +82,8 @@ public class InterviewService {
         record.setCompany(request.company().trim());
         record.setPosition(request.position().trim());
         record.setRoundName(request.roundName().trim());
+        record.setInterviewType(InterviewType.orDefault(request.interviewType()));
+        record.setExpectedSpeakerCount(request.expectedSpeakerCount());
         record.setInterviewTime(request.interviewTime());
         record.setResultStatus(request.resultStatus() != null ? request.resultStatus() : ResultStatus.PENDING);
         record.setAnalysisStatus(AnalysisStatus.PENDING);
@@ -178,6 +186,8 @@ public class InterviewService {
                 record.getCompany(),
                 record.getPosition(),
                 record.getRoundName(),
+                InterviewType.orDefault(record.getInterviewType()),
+                record.getExpectedSpeakerCount(),
                 record.getInterviewTime(),
                 record.getResultStatus(),
                 record.getAnalysisStatus(),
@@ -196,6 +206,8 @@ public class InterviewService {
                 record.getCompany(),
                 record.getPosition(),
                 record.getRoundName(),
+                InterviewType.orDefault(record.getInterviewType()),
+                record.getExpectedSpeakerCount(),
                 record.getInterviewTime(),
                 record.getResultStatus(),
                 record.getAnalysisStatus(),

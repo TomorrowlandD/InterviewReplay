@@ -14,6 +14,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.ErrorCode;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.MasteryStatus;
 import com.interviewreplay.common.QaCategory;
 import com.interviewreplay.common.QaSource;
@@ -190,6 +191,73 @@ class QaAndExportServiceTest {
                 .contains("原声定位**：01:05 - 02:10")
                 .contains("个人复盘笔记")
                 .contains("参考回答 / 代码补充");
+    }
+
+    @Test
+    void exportMarkdownAdaptsLabelsAndFilenameForGradRecommendation() {
+        InterviewRecord record = sampleRecord();
+        record.setCompany("清华大学 计算机系");
+        record.setPosition("计算机学硕 / 系统结构");
+        record.setRoundName("预推免综合面试");
+        record.setInterviewType(InterviewType.GRAD_RECOMMENDATION);
+        record.setAudioDurationMs(1_200_000L);
+        record.setSummaryNotes("英语口试较顺畅，科研项目追问了实验消融细节。");
+        when(interviewService.requireActiveInterview(1L)).thenReturn(record);
+
+        InterviewQa qa = sampleQa(11L);
+        qa.setCategory(QaCategory.RESEARCH_PROJECT);
+        qa.setQuestion("请介绍你的论文核心创新点与消融实验结果。");
+        qa.setUserReference("论文 Section 4.2 消融表格要点");
+        when(interviewQaMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(qa));
+
+        ExportService.MarkdownExport export = exportService.exportMarkdown(1L);
+
+        assertThat(export.filename()).isEqualTo("清华大学_计算机系-计算机学硕_系统结构-预推免综合面试-推免复盘.md");
+        assertThat(export.content())
+                .contains("scene: \"推免面试\"")
+                .contains("institution: \"清华大学 计算机系\"")
+                .contains("major: \"计算机学硕 / 系统结构\"")
+                .contains("  - 推免复盘")
+                .contains("# 清华大学 计算机系 - 计算机学硕 / 系统结构（预推免综合面试）推免复盘")
+                .contains("- **院校/院系**：清华大学 计算机系")
+                .contains("- **专业/方向**：计算机学硕 / 系统结构")
+                .contains("- **面试环节**：预推免综合面试")
+                .contains("- **复试结果**：已通过（优营/拟录取）")
+                .contains("## 整场复试总结")
+                .contains("分类**：科研项目")
+                .contains("**参考资料 / 补充要点**")
+                .doesNotContain("参考回答 / 代码补充");
+    }
+
+    @Test
+    void qaCategorySupportsGradSubsetAndCrossSceneNormalization() {
+        assertThat(QaCategory.forType(InterviewType.TECH_JOB))
+                .containsExactly(
+                        QaCategory.SELF_INTRODUCTION,
+                        QaCategory.PROJECT,
+                        QaCategory.FUNDAMENTALS,
+                        QaCategory.SYSTEM_DESIGN,
+                        QaCategory.ALGORITHMS,
+                        QaCategory.CANDIDATE_QUESTIONS,
+                        QaCategory.OTHER);
+        assertThat(QaCategory.forType(InterviewType.GRAD_RECOMMENDATION))
+                .containsExactly(
+                        QaCategory.SELF_INTRODUCTION,
+                        QaCategory.ENGLISH_TEST,
+                        QaCategory.RESEARCH_PROJECT,
+                        QaCategory.MAJOR_FUNDAMENTALS,
+                        QaCategory.COMPREHENSIVE_PLAN,
+                        QaCategory.CANDIDATE_QUESTIONS,
+                        QaCategory.OTHER);
+
+        assertThat(QaCategory.normalizeForType(QaCategory.FUNDAMENTALS, InterviewType.GRAD_RECOMMENDATION))
+                .isEqualTo(QaCategory.MAJOR_FUNDAMENTALS);
+        assertThat(QaCategory.normalizeForType(QaCategory.PROJECT, InterviewType.GRAD_RECOMMENDATION))
+                .isEqualTo(QaCategory.RESEARCH_PROJECT);
+        assertThat(QaCategory.normalizeForType(QaCategory.RESEARCH_PROJECT, InterviewType.TECH_JOB))
+                .isEqualTo(QaCategory.PROJECT);
+        assertThat(QaCategory.normalizeForType(QaCategory.MAJOR_FUNDAMENTALS, InterviewType.TECH_JOB))
+                .isEqualTo(QaCategory.FUNDAMENTALS);
     }
 
     private InterviewRecord sampleRecord() {

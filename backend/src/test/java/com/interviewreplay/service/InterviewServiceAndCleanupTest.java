@@ -20,6 +20,7 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.BusinessException;
 import com.interviewreplay.common.CleanupStatus;
 import com.interviewreplay.common.ErrorCode;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.ResultStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
@@ -107,6 +108,8 @@ class InterviewServiceAndCleanupTest {
         assertThat(saved.getCompany()).isEqualTo("字节跳动");
         assertThat(saved.getPosition()).isEqualTo("后端开发");
         assertThat(saved.getRoundName()).isEqualTo("一面");
+        assertThat(saved.getInterviewType()).isEqualTo(InterviewType.TECH_JOB);
+        assertThat(saved.getExpectedSpeakerCount()).isNull();
         assertThat(saved.getResultStatus()).isEqualTo(ResultStatus.PENDING);
         assertThat(saved.getAnalysisStatus()).isEqualTo(AnalysisStatus.PENDING);
         assertThat(saved.getTranscriptVersion()).isEqualTo(0);
@@ -114,6 +117,33 @@ class InterviewServiceAndCleanupTest {
         assertThat(saved.getQaCount()).isEqualTo(0);
         assertThat(saved.getDeleted()).isFalse();
         assertThat(saved.getCleanupStatus()).isEqualTo(CleanupStatus.NONE);
+    }
+
+    @Test
+    void createInterviewPersistsGradSceneAndExplicitSpeakerCount() {
+        doAnswer(invocation -> {
+            InterviewRecord r = invocation.getArgument(0);
+            r.setId(102L);
+            return 1;
+        }).when(interviewRecordMapper).insert(any(InterviewRecord.class));
+
+        LocalDateTime time = LocalDateTime.of(2026, 9, 15, 9, 30);
+        InterviewCreated created = interviewService.createInterview(
+                new CreateInterviewRequest(
+                        " 清华大学 计算机系 ",
+                        " 计算机学硕 / 系统结构 ",
+                        " 预推免综合面 ",
+                        time,
+                        ResultStatus.PENDING,
+                        InterviewType.GRAD_RECOMMENDATION,
+                        6));
+
+        assertThat(created.id()).isEqualTo(102L);
+        ArgumentCaptor<InterviewRecord> captor = ArgumentCaptor.forClass(InterviewRecord.class);
+        verify(interviewRecordMapper).insert(captor.capture());
+        InterviewRecord saved = captor.getValue();
+        assertThat(saved.getInterviewType()).isEqualTo(InterviewType.GRAD_RECOMMENDATION);
+        assertThat(saved.getExpectedSpeakerCount()).isEqualTo(6);
     }
 
     @Test
