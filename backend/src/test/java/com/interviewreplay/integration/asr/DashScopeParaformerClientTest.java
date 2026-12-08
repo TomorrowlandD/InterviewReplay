@@ -37,17 +37,32 @@ class DashScopeParaformerClientTest {
     }
 
     @Test
-    void submitsAsynchronouslyWithDiarizationAndReturnsOnlyTheTaskId() {
+    void submitsAsynchronouslyWithDiarizationAndOmitsSpeakerCountByDefault() {
         server.expect(requestTo(BASE + "/services/audio/asr/transcription")).andExpect(method(HttpMethod.POST))
                 .andExpect(header("X-DashScope-Async", "enable")).andExpect(header("Authorization", "Bearer test"))
                 .andExpect(content().json("""
                         {"model":"paraformer-v2","input":{"file_urls":["https://audio.example/signed"]},
-                         "parameters":{"diarization_enabled":true,"speaker_count":2,"channel_id":[0],"language_hints":["zh","en"]}}
-                        """))
+                         "parameters":{"diarization_enabled":true,"channel_id":[0],"language_hints":["zh","en"]}}
+                        """, true))
                 .andRespond(withSuccess("""
                         {"output":{"task_id":"external-1","task_status":"PENDING"}}
                         """, MediaType.APPLICATION_JSON));
         assertThat(asr.submitTask("https://audio.example/signed")).isEqualTo("external-1");
+        server.verify();
+    }
+
+    @Test
+    void submitsWithExplicitSpeakerCountWhenProvided() {
+        server.expect(requestTo(BASE + "/services/audio/asr/transcription")).andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-DashScope-Async", "enable")).andExpect(header("Authorization", "Bearer test"))
+                .andExpect(content().json("""
+                        {"model":"paraformer-v2","input":{"file_urls":["https://audio.example/signed"]},
+                         "parameters":{"diarization_enabled":true,"speaker_count":5,"channel_id":[0],"language_hints":["zh","en"]}}
+                        """, true))
+                .andRespond(withSuccess("""
+                        {"output":{"task_id":"external-5","task_status":"PENDING"}}
+                        """, MediaType.APPLICATION_JSON));
+        assertThat(asr.submitTask("https://audio.example/signed", 5)).isEqualTo("external-5");
         server.verify();
     }
 

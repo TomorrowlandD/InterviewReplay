@@ -22,6 +22,7 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeoutException;
@@ -52,9 +53,23 @@ public class DashScopeParaformerClient implements AsrClient {
 
     @Override
     public String submitTask(String audioPresignedUrl) {
-        var body = Map.of("model", properties.getModel(), "input", Map.of("file_urls", List.of(audioPresignedUrl)),
-                "parameters", Map.of("channel_id", List.of(0), "diarization_enabled", true,
-                        "speaker_count", 2, "language_hints", List.of("zh", "en")));
+        return submitTask(audioPresignedUrl, null);
+    }
+
+    @Override
+    public String submitTask(String audioPresignedUrl, Integer speakerCount) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        parameters.put("channel_id", List.of(0));
+        parameters.put("diarization_enabled", true);
+        if (speakerCount != null) {
+            parameters.put("speaker_count", speakerCount);
+        }
+        parameters.put("language_hints", List.of("zh", "en"));
+
+        var body = Map.of(
+                "model", properties.getModel(),
+                "input", Map.of("file_urls", List.of(audioPresignedUrl)),
+                "parameters", parameters);
         var request = http.post().uri("/services/audio/asr/transcription")
                 .headers(headers -> headers.setBearerAuth(properties.getApiKey()))
                 .header("X-DashScope-Async", "enable").contentType(MediaType.APPLICATION_JSON).body(body);

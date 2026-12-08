@@ -2,6 +2,7 @@ package com.interviewreplay.integration.llm;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.QaCategory;
 import com.interviewreplay.config.DeepSeekProperties;
 import com.interviewreplay.integration.ExternalApiException;
@@ -65,6 +66,47 @@ class DeepSeekLlmClientTest {
                 """);
         assertThat(llm.extractQaList(LINES)).isEqualTo(new QaExtractResult(List.of(
                 new ExtractedQa(QaCategory.FUNDAMENTALS, "问题", "答复", 12, 15)), 60, 14, "stop"));
+        server.verify();
+    }
+
+    @Test
+    void usesGradPromptAndInjectsSpeakerMappingAndNormalizesCrossSceneCategory() throws Exception {
+        String content = """
+                {"qa_list":[
+                  {"category":"英语口试","question":"Introduce your research","answer_summary":"Discussed NLP project","start_seq_id":12,"end_seq_id":15},
+                  {"category":"基础知识","question":"解释梯度消失","answer_summary":"链式法则连乘导致梯度趋近零","start_seq_id":12,"end_seq_id":15}
+                ]}
+                """;
+        var response = Map.of(
+                "choices", List.of(Map.of("finish_reason", "stop", "message", Map.of("content", content))),
+                "usage", Map.of("prompt_tokens", 80, "completion_tokens", 30));
+        server.expect(requestTo(BASE + "/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("研究生推免")))
+                .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("英语口试")))
+                .andExpect(jsonPath("$.messages[1].content").value(org.hamcrest.Matchers.startsWith("说话人角色映射：S0=主考官，S1=考生\n")))
+                .andRespond(withSuccess(json.writeValueAsString(response), MediaType.APPLICATION_JSON));
+
+        QaExtractResult result = llm.extractQaList(
+                LINES, InterviewType.GRAD_RECOMMENDATION, Map.of("1", "考生", "0", "主考官"));
+
+        assertThat(result.items()).containsExactly(
+                new ExtractedQa(QaCategory.ENGLISH_TEST, "Introduce your research", "Discussed NLP project", 12, 15),
+                new ExtractedQa(QaCategory.MAJOR_FUNDAMENTALS, "解释梯度消失", "链式法则连乘导致梯度趋近零", 12, 15));
+        server.verify();
+    }
+
+    @Test
+    void usesGradProofreadPromptWhenSceneIsGradRecommendation() throws Exception {
+        var response = Map.of(
+                "choices", List.of(Map.of("finish_reason", "stop", "message", Map.of("content", "{\"patches\":[]}"))),
+                "usage", Map.of("prompt_tokens", 40, "completion_tokens", 5));
+        server.expect(requestTo(BASE + "/chat/completions"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("研究生推免")))
+                .andRespond(withSuccess(json.writeValueAsString(response), MediaType.APPLICATION_JSON));
+
+        assertThat(llm.proofreadTranscript(LINES, InterviewType.GRAD_RECOMMENDATION).patches()).isEmpty();
         server.verify();
     }
 
