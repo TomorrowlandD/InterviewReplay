@@ -174,4 +174,45 @@ class MyBatisPipelineStoreTest {
         assertThat(ok).isFalse();
         verify(transcriptSegmentMapper, never()).insert(any(TranscriptSegment.class));
     }
+
+    @Test
+    void claimQueuedJobWithLeaseReturnsIncrementedExecutionVersionOrNull() {
+        when(analysisJobMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1, 0);
+        AnalysisJob claimed = new AnalysisJob();
+        claimed.setId(30L);
+        claimed.setStatus(JobStatus.RUNNING);
+        claimed.setExecutionVersion(2);
+        when(analysisJobMapper.selectById(30L)).thenReturn(claimed);
+
+        Integer version = store.claimQueuedJobWithLease(
+                30L, JobStage.TRANSCODING, LocalDateTime.now(), LocalDateTime.now().plusMinutes(5));
+        assertThat(version).isEqualTo(2);
+
+        Integer secondClaim = store.claimQueuedJobWithLease(
+                30L, JobStage.TRANSCODING, LocalDateTime.now(), LocalDateTime.now().plusMinutes(5));
+        assertThat(secondClaim).isNull();
+    }
+
+    @Test
+    void leaseRenewalReclaimAndExhaustedDelegateToCasUpdates() {
+        LocalDateTime now = LocalDateTime.now();
+        when(analysisJobMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1, 0, 1, 1);
+
+        assertThat(store.renewJobLease(40L, 1, now.plusMinutes(5))).isTrue();
+        assertThat(store.renewJobLease(40L, 1, now.plusMinutes(5))).isFalse();
+        assertThat(store.reclaimExpiredRunningJob(40L, 1, now, now)).isTrue();
+        assertThat(store.markExpiredJobRecoveryExhausted(41L, 2, now, "exhausted", now)).isTrue();
+    }
+
+    @Test
+    void findExpiredRunningJobsDelegatesToMapper() {
+        AnalysisJob expired = new AnalysisJob();
+        expired.setId(42L);
+        expired.setStatus(JobStatus.RUNNING);
+        when(analysisJobMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(expired));
+
+        List<AnalysisJob> results = store.findExpiredRunningJobs(LocalDateTime.now(), 20);
+        assertThat(results).hasSize(1);
+        assertThat(results.getFirst().getId()).isEqualTo(42L);
+    }
 }

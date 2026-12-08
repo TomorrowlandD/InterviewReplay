@@ -60,13 +60,17 @@ CREATE TABLE IF NOT EXISTS analysis_job (
     mq_msg_id                 VARCHAR(128) NULL COMMENT 'RocketMQ 消息 ID',
     mq_send_retry_count       INT          NOT NULL DEFAULT 0 COMMENT '生产端补发次数',
     mq_last_send_at           DATETIME(3)  NULL COMMENT '最近一次尝试投递时间',
+    execution_version         INT          NOT NULL DEFAULT 0 COMMENT '执行版本号：每次 CAS 抢占或租约接管递增，防旧消费者脑裂覆盖',
+    lease_expire_at           DATETIME(3)  NULL COMMENT 'RUNNING 状态租约过期时间，由心跳定时续期',
+    recovery_count            INT          NOT NULL DEFAULT 0 COMMENT '租约超时自动恢复次数（防无限循环）',
     started_at                DATETIME     NULL,
     finished_at               DATETIME     NULL,
     created_at                DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at                DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_interview_created (interview_id, created_at DESC),
     INDEX idx_status (status),
-    INDEX idx_mq_compensate (mq_send_status, status, created_at)
+    INDEX idx_mq_compensate (mq_send_status, status, created_at),
+    INDEX idx_status_lease (status, lease_expire_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='异步解析任务记录表';
 
 

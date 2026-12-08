@@ -189,6 +189,68 @@ final class InMemoryPipelineStore implements PipelineStore {
     }
 
     @Override
+    public synchronized boolean updateNormalizedAudioIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            String normalizedAudioKey,
+            Long audioDurationMs) {
+        InterviewRecord record = interviews.get(interviewId);
+        if (record == null || Boolean.TRUE.equals(record.getDeleted())) {
+            return false;
+        }
+        if (!matchesJobOwnership(jobId, expectedVersion)) {
+            return false;
+        }
+        record.setNormalizedAudioKey(normalizedAudioKey);
+        if (audioDurationMs != null && audioDurationMs > 0) {
+            record.setAudioDurationMs(audioDurationMs);
+        }
+        record.setAnalysisStatus(AnalysisStatus.TRANSCRIBING);
+        record.setLastErrorMessage(null);
+        jobs.get(jobId).setCurrentStage(JobStage.TRANSCRIBING);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean clearNormalizedAudioKeyIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion) {
+        InterviewRecord record = interviews.get(interviewId);
+        if (record == null || Boolean.TRUE.equals(record.getDeleted())) {
+            return false;
+        }
+        if (!matchesJobOwnership(jobId, expectedVersion)) {
+            return false;
+        }
+        record.setNormalizedAudioKey(null);
+        record.setAudioDurationMs(null);
+        record.setAnalysisStatus(AnalysisStatus.TRANSCODING);
+        record.setLastErrorMessage(null);
+        jobs.get(jobId).setCurrentStage(JobStage.TRANSCODING);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean advanceToProofreadingIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion) {
+        InterviewRecord record = interviews.get(interviewId);
+        if (record == null || Boolean.TRUE.equals(record.getDeleted())) {
+            return false;
+        }
+        if (!matchesJobOwnership(jobId, expectedVersion)) {
+            return false;
+        }
+        record.setAnalysisStatus(AnalysisStatus.PROOFREADING);
+        record.setLastErrorMessage(null);
+        jobs.get(jobId).setCurrentStage(JobStage.PROOFREADING);
+        return true;
+    }
+
+    @Override
     public synchronized void insertJob(AnalysisJob job) {
         if (job.getId() == null) {
             job.setId(jobIdSeq.getAndIncrement());
@@ -201,6 +263,12 @@ final class InMemoryPipelineStore implements PipelineStore {
         }
         if (job.getMqSendRetryCount() == null) {
             job.setMqSendRetryCount(0);
+        }
+        if (job.getExecutionVersion() == null) {
+            job.setExecutionVersion(0);
+        }
+        if (job.getRecoveryCount() == null) {
+            job.setRecoveryCount(0);
         }
         jobs.put(job.getId(), job);
     }
@@ -242,27 +310,120 @@ final class InMemoryPipelineStore implements PipelineStore {
 
     @Override
     public synchronized boolean claimQueuedJob(Long jobId, JobStage stage, LocalDateTime startedAt) {
+        return claimQueuedJobWithLease(jobId, stage, startedAt, null) != null;
+    }
+
+    @Override
+    public synchronized Integer claimQueuedJobWithLease(
+            Long jobId,
+            JobStage stage,
+            LocalDateTime startedAt,
+            LocalDateTime leaseExpireAt) {
         AnalysisJob job = jobs.get(jobId);
         if (job == null || job.getStatus() != JobStatus.QUEUED) {
-            return false;
+            return null;
         }
+        int nextVersion = (job.getExecutionVersion() != null ? job.getExecutionVersion() : 0) + 1;
         job.setStatus(JobStatus.RUNNING);
+        job.setExecutionVersion(nextVersion);
+        job.setLeaseExpireAt(leaseExpireAt);
         if (stage != null) {
             job.setCurrentStage(stage);
         }
         if (startedAt != null) {
             job.setStartedAt(startedAt);
         }
+        return nextVersion;
+    }
+
+    @Override
+    public synchronized boolean renewJobLease(Long jobId, int expectedVersion, LocalDateTime newLeaseExpireAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null
+                || job.getStatus() != JobStatus.RUNNING
+                || !Integer.valueOf(expectedVersion).equals(job.getExecutionVersion())) {
+            return false;
+        }
+        job.setLeaseExpireAt(newLeaseExpireAt);
+        return true;
+    }
+
+    @Override
+    public synchronized List<AnalysisJob> findExpiredRunningJobs(LocalDateTime cutoff, int limit) {
+        return jobs.values().stream()
+                .filter(j -> j.getStatus() == JobStatus.RUNNING
+                        && j.getLeaseExpireAt() != null
+                        && j.getLeaseExpireAt().isBefore(cutoff))
+                .sorted(Comparator.comparing(AnalysisJob::getLeaseExpireAt).thenComparing(AnalysisJob::getId))
+                .limit(Math.max(1, limit))
+                .toList();
+    }
+
+    @Override
+    public synchronized boolean reclaimExpiredRunningJob(
+            Long jobId,
+            int expectedVersion,
+            LocalDateTime cutoff,
+            LocalDateTime reclaimedAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null
+                || job.getStatus() != JobStatus.RUNNING
+                || !Integer.valueOf(expectedVersion).equals(job.getExecutionVersion())
+                || job.getLeaseExpireAt() == null
+                || !job.getLeaseExpireAt().isBefore(cutoff)) {
+            return false;
+        }
+        LocalDateTime ts = reclaimedAt != null ? reclaimedAt : LocalDateTime.now();
+        job.setStatus(JobStatus.QUEUED);
+        job.setExecutionVersion(expectedVersion + 1);
+        job.setRecoveryCount((job.getRecoveryCount() != null ? job.getRecoveryCount() : 0) + 1);
+        job.setLeaseExpireAt(null);
+        job.setMqSendStatus(MqSendStatus.PENDING);
+        job.setMqSendRetryCount(0);
+        job.setMqLastSendAt(ts);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markExpiredJobRecoveryExhausted(
+            Long jobId,
+            int expectedVersion,
+            LocalDateTime cutoff,
+            String errorMessage,
+            LocalDateTime finishedAt) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null
+                || job.getStatus() != JobStatus.RUNNING
+                || !Integer.valueOf(expectedVersion).equals(job.getExecutionVersion())
+                || job.getLeaseExpireAt() == null
+                || !job.getLeaseExpireAt().isBefore(cutoff)) {
+            return false;
+        }
+        LocalDateTime ts = finishedAt != null ? finishedAt : LocalDateTime.now();
+        job.setStatus(JobStatus.FAILED);
+        job.setExecutionVersion(expectedVersion + 1);
+        job.setLeaseExpireAt(null);
+        job.setErrorMessage(errorMessage);
+        job.setFinishedAt(ts);
         return true;
     }
 
     @Override
     public synchronized boolean releaseRunningJobToQueued(Long jobId, String errorMessage) {
+        return releaseRunningJobToQueued(jobId, null, errorMessage);
+    }
+
+    @Override
+    public synchronized boolean releaseRunningJobToQueued(Long jobId, Integer expectedVersion, String errorMessage) {
         AnalysisJob job = jobs.get(jobId);
         if (job == null || job.getStatus() != JobStatus.RUNNING) {
             return false;
         }
+        if (expectedVersion != null && !expectedVersion.equals(job.getExecutionVersion())) {
+            return false;
+        }
         job.setStatus(JobStatus.QUEUED);
+        job.setLeaseExpireAt(null);
         job.setErrorMessage(errorMessage);
         return true;
     }
@@ -313,10 +474,13 @@ final class InMemoryPipelineStore implements PipelineStore {
     @Override
     public synchronized List<AnalysisJob> findPendingMqJobsCreatedBefore(LocalDateTime cutoff, int limit) {
         return jobs.values().stream()
-                .filter(j -> j.getMqSendStatus() == MqSendStatus.PENDING
-                        && j.getStatus() == JobStatus.QUEUED
-                        && j.getCreatedAt() != null
-                        && !j.getCreatedAt().isAfter(cutoff))
+                .filter(j -> {
+                    if (j.getMqSendStatus() != MqSendStatus.PENDING || j.getStatus() != JobStatus.QUEUED) {
+                        return false;
+                    }
+                    LocalDateTime effective = j.getMqLastSendAt() != null ? j.getMqLastSendAt() : j.getCreatedAt();
+                    return effective != null && !effective.isAfter(cutoff);
+                })
                 .sorted(Comparator.comparing(AnalysisJob::getCreatedAt).thenComparing(AnalysisJob::getId))
                 .limit(Math.max(1, limit))
                 .toList();
@@ -350,21 +514,29 @@ final class InMemoryPipelineStore implements PipelineStore {
 
     @Override
     public synchronized boolean updateJobStage(Long jobId, JobStage stage) {
-        AnalysisJob job = jobs.get(jobId);
-        if (job == null || (job.getStatus() != JobStatus.QUEUED && job.getStatus() != JobStatus.RUNNING)) {
+        return updateJobStage(jobId, null, stage);
+    }
+
+    @Override
+    public synchronized boolean updateJobStage(Long jobId, Integer expectedVersion, JobStage stage) {
+        if (!matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
-        job.setCurrentStage(stage);
+        jobs.get(jobId).setCurrentStage(stage);
         return true;
     }
 
     @Override
     public synchronized boolean updateJobExternalTaskId(Long jobId, String externalTaskId) {
-        AnalysisJob job = jobs.get(jobId);
-        if (job == null || (job.getStatus() != JobStatus.QUEUED && job.getStatus() != JobStatus.RUNNING)) {
+        return updateJobExternalTaskId(jobId, null, externalTaskId);
+    }
+
+    @Override
+    public synchronized boolean updateJobExternalTaskId(Long jobId, Integer expectedVersion, String externalTaskId) {
+        if (!matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
-        job.setExternalTaskId(externalTaskId);
+        jobs.get(jobId).setExternalTaskId(externalTaskId);
         return true;
     }
 
@@ -374,11 +546,22 @@ final class InMemoryPipelineStore implements PipelineStore {
             Integer promptTokens,
             Integer completionTokens,
             LocalDateTime finishedAt) {
-        AnalysisJob job = jobs.get(jobId);
-        if (job == null || (job.getStatus() != JobStatus.QUEUED && job.getStatus() != JobStatus.RUNNING)) {
+        return markJobSucceeded(jobId, null, promptTokens, completionTokens, finishedAt);
+    }
+
+    @Override
+    public synchronized boolean markJobSucceeded(
+            Long jobId,
+            Integer expectedVersion,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
+        if (!matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
+        AnalysisJob job = jobs.get(jobId);
         job.setStatus(JobStatus.SUCCEEDED);
+        job.setLeaseExpireAt(null);
         job.setErrorMessage(null);
         if (promptTokens != null) {
             job.setPromptTokens(promptTokens);
@@ -392,11 +575,21 @@ final class InMemoryPipelineStore implements PipelineStore {
 
     @Override
     public synchronized boolean markJobFailed(Long jobId, String errorMessage, LocalDateTime finishedAt) {
-        AnalysisJob job = jobs.get(jobId);
-        if (job == null || (job.getStatus() != JobStatus.QUEUED && job.getStatus() != JobStatus.RUNNING)) {
+        return markJobFailed(jobId, null, errorMessage, finishedAt);
+    }
+
+    @Override
+    public synchronized boolean markJobFailed(
+            Long jobId,
+            Integer expectedVersion,
+            String errorMessage,
+            LocalDateTime finishedAt) {
+        if (!matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
+        AnalysisJob job = jobs.get(jobId);
         job.setStatus(JobStatus.FAILED);
+        job.setLeaseExpireAt(null);
         job.setErrorMessage(errorMessage);
         job.setFinishedAt(finishedAt);
         return true;
@@ -409,6 +602,7 @@ final class InMemoryPipelineStore implements PipelineStore {
             return false;
         }
         job.setStatus(JobStatus.CANCELLED);
+        job.setLeaseExpireAt(null);
         job.setFinishedAt(finishedAt);
         return true;
     }
@@ -456,10 +650,22 @@ final class InMemoryPipelineStore implements PipelineStore {
             Long audioDurationMs,
             List<TranscriptSegment> segments,
             LocalDateTime finishedAt) {
+        return saveReusedTranscriptAndCompleteIfNotDeleted(
+                interviewId, jobId, null, normalizedAudioKey, audioDurationMs, segments, finishedAt);
+    }
+
+    @Override
+    public synchronized boolean saveReusedTranscriptAndCompleteIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments,
+            LocalDateTime finishedAt) {
         InterviewRecord record = interviews.get(interviewId);
-        AnalysisJob job = jobs.get(jobId);
         if (record == null || Boolean.TRUE.equals(record.getDeleted())
-                || job == null || job.getStatus() == JobStatus.CANCELLED) {
+                || !matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
         record.setNormalizedAudioKey(normalizedAudioKey);
@@ -470,7 +676,7 @@ final class InMemoryPipelineStore implements PipelineStore {
         record.setAnalysisStatus(AnalysisStatus.READY_FOR_EXTRACT);
         record.setLastErrorMessage(null);
         seedSegments(interviewId, segments);
-        return markJobSucceeded(jobId, 0, 0, finishedAt);
+        return markJobSucceeded(jobId, expectedVersion, 0, 0, finishedAt);
     }
 
     @Override
@@ -480,10 +686,21 @@ final class InMemoryPipelineStore implements PipelineStore {
             String normalizedAudioKey,
             Long audioDurationMs,
             List<TranscriptSegment> segments) {
+        return saveReusedRawTranscriptForProofreadIfNotDeleted(
+                interviewId, jobId, null, normalizedAudioKey, audioDurationMs, segments);
+    }
+
+    @Override
+    public synchronized boolean saveReusedRawTranscriptForProofreadIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments) {
         InterviewRecord record = interviews.get(interviewId);
-        AnalysisJob job = jobs.get(jobId);
         if (record == null || Boolean.TRUE.equals(record.getDeleted())
-                || job == null || job.getStatus() == JobStatus.CANCELLED) {
+                || !matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
         record.setNormalizedAudioKey(normalizedAudioKey);
@@ -494,7 +711,7 @@ final class InMemoryPipelineStore implements PipelineStore {
         record.setAnalysisStatus(AnalysisStatus.PROOFREADING);
         record.setLastErrorMessage(null);
         seedSegments(interviewId, segments);
-        job.setCurrentStage(JobStage.PROOFREADING);
+        jobs.get(jobId).setCurrentStage(JobStage.PROOFREADING);
         return true;
     }
 
@@ -503,17 +720,25 @@ final class InMemoryPipelineStore implements PipelineStore {
             Long interviewId,
             Long jobId,
             List<TranscriptSegment> segments) {
+        return saveTranscriptSegmentsIfNotDeleted(interviewId, jobId, null, segments);
+    }
+
+    @Override
+    public synchronized boolean saveTranscriptSegmentsIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            List<TranscriptSegment> segments) {
         InterviewRecord record = interviews.get(interviewId);
-        AnalysisJob job = jobs.get(jobId);
         if (record == null || Boolean.TRUE.equals(record.getDeleted())
-                || job == null || job.getStatus() == JobStatus.CANCELLED) {
+                || !matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
         record.setTranscriptVersion(1);
         record.setAnalysisStatus(AnalysisStatus.PROOFREADING);
         record.setLastErrorMessage(null);
         seedSegments(interviewId, segments);
-        job.setCurrentStage(JobStage.PROOFREADING);
+        jobs.get(jobId).setCurrentStage(JobStage.PROOFREADING);
         return true;
     }
 
@@ -525,10 +750,22 @@ final class InMemoryPipelineStore implements PipelineStore {
             Integer promptTokens,
             Integer completionTokens,
             LocalDateTime finishedAt) {
+        return applyProofreadPatchesIfNotDeleted(
+                interviewId, jobId, null, patches, promptTokens, completionTokens, finishedAt);
+    }
+
+    @Override
+    public synchronized boolean applyProofreadPatchesIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            List<TranscriptPatch> patches,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
         InterviewRecord record = interviews.get(interviewId);
-        AnalysisJob job = jobs.get(jobId);
         if (record == null || Boolean.TRUE.equals(record.getDeleted())
-                || job == null || job.getStatus() == JobStatus.CANCELLED) {
+                || !matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
         record.setAnalysisStatus(AnalysisStatus.READY_FOR_EXTRACT);
@@ -549,7 +786,7 @@ final class InMemoryPipelineStore implements PipelineStore {
                 }
             }
         }
-        return markJobSucceeded(jobId, promptTokens, completionTokens, finishedAt);
+        return markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt);
     }
 
     @Override
@@ -561,10 +798,23 @@ final class InMemoryPipelineStore implements PipelineStore {
             Integer promptTokens,
             Integer completionTokens,
             LocalDateTime finishedAt) {
+        return atomicallyReplaceQasIfNotDeleted(
+                interviewId, jobId, null, inputTranscriptVersion, newQas, promptTokens, completionTokens, finishedAt);
+    }
+
+    @Override
+    public synchronized boolean atomicallyReplaceQasIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            int inputTranscriptVersion,
+            List<InterviewQa> newQas,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
         InterviewRecord record = interviews.get(interviewId);
-        AnalysisJob job = jobs.get(jobId);
         if (record == null || Boolean.TRUE.equals(record.getDeleted())
-                || job == null || job.getStatus() == JobStatus.CANCELLED) {
+                || !matchesJobOwnership(jobId, expectedVersion)) {
             return false;
         }
         record.setAnalysisStatus(AnalysisStatus.COMPLETED);
@@ -573,7 +823,19 @@ final class InMemoryPipelineStore implements PipelineStore {
         record.setQaSourceVersion(inputTranscriptVersion);
         record.setQaManuallyModified(false);
         seedQas(interviewId, newQas);
-        return markJobSucceeded(jobId, promptTokens, completionTokens, finishedAt);
+        return markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt);
+    }
+
+    private boolean matchesJobOwnership(Long jobId, Integer expectedVersion) {
+        AnalysisJob job = jobs.get(jobId);
+        if (job == null) {
+            return false;
+        }
+        if (expectedVersion != null) {
+            return job.getStatus() == JobStatus.RUNNING
+                    && expectedVersion.equals(job.getExecutionVersion());
+        }
+        return job.getStatus() == JobStatus.QUEUED || job.getStatus() == JobStatus.RUNNING;
     }
 
     static AbstractPlatformTransactionManager newTransactionManager() {
