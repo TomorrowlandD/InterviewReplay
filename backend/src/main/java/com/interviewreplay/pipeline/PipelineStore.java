@@ -142,6 +142,17 @@ public interface PipelineStore {
             Long excludeInterviewId);
 
     /**
+     * Finds up to {@code limit} latest non-deleted interviews belonging to the same user with matching
+     * audio fingerprint that have a non-blank {@code normalized_audio_key}, ordered by {@code id DESC}.
+     */
+    List<InterviewRecord> findReusableSources(
+            Long userId,
+            String audioMd5,
+            Long audioFileSize,
+            Long excludeInterviewId,
+            int limit);
+
+    /**
      * Atomically binds copied normalized audio, saves deep-copied transcript segments, initializes
      * transcript_version = 1, transitions interview to READY_FOR_EXTRACT, and marks job SUCCEEDED
      * if interview is not deleted and job is not cancelled.

@@ -569,6 +569,37 @@ public class MyBatisPipelineStore implements PipelineStore {
     }
 
     @Override
+    public List<InterviewRecord> findReusableSources(
+            Long userId,
+            String audioMd5,
+            Long audioFileSize,
+            Long excludeInterviewId,
+            int limit) {
+        if (userId == null
+                || audioMd5 == null
+                || audioMd5.isBlank()
+                || audioFileSize == null
+                || audioFileSize <= 0
+                || limit <= 0) {
+            return List.of();
+        }
+        LambdaQueryWrapper<InterviewRecord> wrapper = new LambdaQueryWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getUserId, userId)
+                .eq(InterviewRecord::getAudioMd5, audioMd5)
+                .eq(InterviewRecord::getAudioFileSize, audioFileSize)
+                .eq(InterviewRecord::getDeleted, false)
+                .isNotNull(InterviewRecord::getNormalizedAudioKey)
+                .ne(InterviewRecord::getNormalizedAudioKey, "")
+                .orderByDesc(InterviewRecord::getId)
+                .last("LIMIT " + limit);
+        if (excludeInterviewId != null) {
+            wrapper.ne(InterviewRecord::getId, excludeInterviewId);
+        }
+        List<InterviewRecord> list = interviewRecordMapper.selectList(wrapper);
+        return list == null ? List.of() : list;
+    }
+
+    @Override
     public boolean saveReusedTranscriptAndCompleteIfNotDeleted(
             Long interviewId,
             Long jobId,

@@ -1,6 +1,7 @@
 package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
+import com.interviewreplay.common.InterviewType;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.common.MasteryStatus;
@@ -8,6 +9,7 @@ import com.interviewreplay.common.QaSource;
 import com.interviewreplay.service.TranscriptService;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
+import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.integration.llm.ExtractedQa;
 import com.interviewreplay.integration.llm.LlmClient;
@@ -110,8 +112,19 @@ public class StageTwoExecutor {
                 throw new IllegalStateException("无有效逐字稿句子，无法提取结构化问答");
             }
 
+            InterviewRecord record = store.findActiveInterview(interviewId);
+            if (record == null) {
+                store.markJobCancelled(jobId, LocalDateTime.now());
+                return;
+            }
+            InterviewType interviewType = InterviewType.orDefault(record.getInterviewType());
+            Map<String, String> speakerMapping = record.getSpeakerMappingJson();
+
             // Old QAs remain completely untouched and readable while LLM is running.
-            QaExtractResult extractResult = llmClient.extractQaList(promptLines);
+            QaExtractResult extractResult = (interviewType == InterviewType.TECH_JOB
+                    && (speakerMapping == null || speakerMapping.isEmpty()))
+                    ? llmClient.extractQaList(promptLines)
+                    : llmClient.extractQaList(promptLines, interviewType, speakerMapping);
             List<InterviewQa> validatedQas = validateAndBuildQas(
                     interviewId, extractResult, segmentBySeqId, effectiveEndMsBySeqId);
 
