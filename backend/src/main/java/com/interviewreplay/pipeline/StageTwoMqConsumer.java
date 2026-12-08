@@ -4,6 +4,7 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobType;
 import com.interviewreplay.config.AnalysisMqProperties;
+import com.interviewreplay.config.AnalysisRecoveryProperties;
 import java.time.LocalDateTime;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
@@ -11,6 +12,7 @@ import org.apache.rocketmq.spring.core.RocketMQListener;
 import org.apache.rocketmq.spring.core.RocketMQPushConsumerLifecycleListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -34,14 +36,25 @@ public class StageTwoMqConsumer
     private final PipelineStore store;
     private final StageTwoExecutor stageTwoExecutor;
     private final AnalysisMqProperties mqProperties;
+    private final AnalysisRecoveryProperties recoveryProperties;
 
     public StageTwoMqConsumer(
             PipelineStore store,
             StageTwoExecutor stageTwoExecutor,
             AnalysisMqProperties mqProperties) {
+        this(store, stageTwoExecutor, mqProperties, new AnalysisRecoveryProperties());
+    }
+
+    @Autowired
+    public StageTwoMqConsumer(
+            PipelineStore store,
+            StageTwoExecutor stageTwoExecutor,
+            AnalysisMqProperties mqProperties,
+            AnalysisRecoveryProperties recoveryProperties) {
         this.store = store;
         this.stageTwoExecutor = stageTwoExecutor;
         this.mqProperties = mqProperties;
+        this.recoveryProperties = recoveryProperties != null ? recoveryProperties : new AnalysisRecoveryProperties();
     }
 
     @Override
@@ -59,41 +72,50 @@ public class StageTwoMqConsumer
             return;
         }
         Long jobId = message.getJobId();
-        if (!store.claimQueuedJob(jobId, JobStage.EXTRACTING, LocalDateTime.now())) {
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime leaseExpireAt = recoveryProperties.isLeaseEnabled()
+                ? now.plusSeconds(Math.max(1L, recoveryProperties.getLeaseDurationSeconds()))
+                : null;
+        Integer expectedVersion = store.claimQueuedJobWithLease(jobId, JobStage.EXTRACTING, now, leaseExpireAt);
+        if (expectedVersion == null) {
             log.info("StageTwoMqConsumer skipped jobId={} (already claimed or terminal)", jobId);
             return;
         }
 
         try {
-            stageTwoExecutor.executeExtractQa(jobId, true);
+            stageTwoExecutor.executeExtractQa(jobId, true, expectedVersion);
         } catch (RetryablePipelineException ex) {
-            boolean released = store.releaseRunningJobToQueued(jobId, ex.getMessage());
-            log.warn("StageTwoMqConsumer retryable error on jobId={}, releasedToQueued={}: {}",
-                    jobId, released, ex.getMessage());
+            boolean released = store.releaseRunningJobToQueued(jobId, expectedVersion, ex.getMessage());
+            log.warn("StageTwoMqConsumer retryable error on jobId={}, version={}, releasedToQueued={}: {}",
+                    jobId, expectedVersion, released, ex.getMessage());
             throw ex;
         } catch (RuntimeException ex) {
             if (PipelineExceptionClassifier.isRetryable(ex)) {
-                boolean released = store.releaseRunningJobToQueued(jobId, ex.getMessage());
-                log.warn("StageTwoMqConsumer unexpected retryable error on jobId={}, releasedToQueued={}: {}",
-                        jobId, released, ex.getMessage());
+                boolean released = store.releaseRunningJobToQueued(jobId, expectedVersion, ex.getMessage());
+                log.warn("StageTwoMqConsumer unexpected retryable error on jobId={}, version={}, releasedToQueued={}: {}",
+                        jobId, expectedVersion, released, ex.getMessage());
                 throw new RetryablePipelineException(ex.getMessage(), ex);
             }
-            markNonRetryableFailure(jobId, message.getInterviewId(), ex);
+            markNonRetryableFailure(jobId, expectedVersion, message.getInterviewId(), ex);
         }
     }
 
-    private void markNonRetryableFailure(Long jobId, Long interviewId, Exception ex) {
+    private void markNonRetryableFailure(
+            Long jobId,
+            Integer expectedVersion,
+            Long interviewId,
+            Exception ex) {
         String reason = ex.getMessage() != null && !ex.getMessage().isBlank()
                 ? ex.getMessage()
                 : ex.getClass().getSimpleName();
-        log.warn("StageTwoMqConsumer non-retryable error on jobId={}: {}", jobId, reason);
+        log.warn("StageTwoMqConsumer non-retryable error on jobId={}, version={}: {}", jobId, expectedVersion, reason);
         LocalDateTime now = LocalDateTime.now();
         if (interviewId != null && store.isInterviewDeleted(interviewId)) {
             store.markJobCancelled(jobId, now);
             return;
         }
-        store.markJobFailed(jobId, reason, now);
-        if (interviewId != null) {
+        boolean marked = store.markJobFailed(jobId, expectedVersion, reason, now);
+        if (marked && interviewId != null) {
             store.markInterviewFailedIfLatestJob(
                     interviewId, jobId, AnalysisDispatcher.failedStatusFor(JobType.EXTRACT_QA), reason);
         }

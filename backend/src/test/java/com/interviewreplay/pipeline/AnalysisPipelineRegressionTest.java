@@ -312,6 +312,7 @@ class AnalysisPipelineRegressionTest {
         stage1Record.setNormalizedAudioKey("interviews/10/normalized/norm.mp3");
         store.saveInterview(stage1Record);
 
+        when(storageService.doesObjectExist("interviews/10/normalized/norm.mp3")).thenReturn(true);
         when(storageService.generatePresignedUrl(eq("interviews/10/normalized/norm.mp3"), any()))
                 .thenReturn(new PresignedUrlResult("https://oss.example/signed", OffsetDateTime.now().plusMinutes(30)));
         when(asrClient.submitTask("https://oss.example/signed")).thenReturn("task-del-1");

@@ -41,34 +41,53 @@ public class StageTwoExecutor {
     private final PipelineStore store;
     private final LlmClient llmClient;
     private final TransactionTemplate transactionTemplate;
+    private final JobLeaseHeartbeatManager heartbeatManager;
+
+    public StageTwoExecutor(
+            PipelineStore store,
+            LlmClient llmClient,
+            PlatformTransactionManager transactionManager) {
+        this(store, llmClient, transactionManager, null);
+    }
 
     @Autowired
     public StageTwoExecutor(
             PipelineStore store,
             LlmClient llmClient,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            JobLeaseHeartbeatManager heartbeatManager) {
         this.store = store;
         this.llmClient = llmClient;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.heartbeatManager = heartbeatManager;
     }
 
     public void executeExtractQa(Long jobId) {
-        executeExtractQa(jobId, false);
+        executeExtractQa(jobId, false, null);
     }
 
     public void executeExtractQa(Long jobId, boolean rethrowRetryable) {
+        executeExtractQa(jobId, rethrowRetryable, null);
+    }
+
+    public void executeExtractQa(Long jobId, boolean rethrowRetryable, Integer expectedVersion) {
         AnalysisJob job = store.findJobById(jobId);
         if (job == null || job.getStatus() == JobStatus.CANCELLED) {
             return;
         }
         Long interviewId = job.getInterviewId();
-        if (cancelIfDeletedOrCancelled(interviewId, jobId)) {
+        if (shouldAbort(interviewId, jobId, expectedVersion)) {
             return;
         }
 
+        registerHeartbeat(jobId, expectedVersion);
         try {
-            boolean started = store.markJobRunning(jobId, JobStage.EXTRACTING, LocalDateTime.now());
-            if (!started || cancelIfDeletedOrCancelled(interviewId, jobId)) {
+            if (expectedVersion == null) {
+                boolean started = store.markJobRunning(jobId, JobStage.EXTRACTING, LocalDateTime.now());
+                if (!started || shouldAbort(interviewId, jobId, null)) {
+                    return;
+                }
+            } else if (shouldAbort(interviewId, jobId, expectedVersion)) {
                 return;
             }
 
@@ -104,6 +123,7 @@ public class StageTwoExecutor {
                 boolean ok = store.atomicallyReplaceQasIfNotDeleted(
                         interviewId,
                         jobId,
+                        expectedVersion,
                         inputTranscriptVersion,
                         validatedQas,
                         extractResult.promptTokens(),
@@ -114,7 +134,7 @@ public class StageTwoExecutor {
                 }
                 return ok;
             }));
-            if (!replaced) {
+            if (!replaced && store.isInterviewDeleted(interviewId)) {
                 store.markJobCancelled(jobId, LocalDateTime.now());
             }
         } catch (Exception ex) {
@@ -124,7 +144,9 @@ public class StageTwoExecutor {
                 }
                 throw new RetryablePipelineException(sanitizeErrorMessage(ex), ex);
             }
-            handleFailure(interviewId, jobId, ex);
+            handleFailure(interviewId, jobId, expectedVersion, ex);
+        } finally {
+            unregisterHeartbeat(jobId, expectedVersion);
         }
     }
 
@@ -189,29 +211,60 @@ public class StageTwoExecutor {
         return qas;
     }
 
-    private void handleFailure(Long interviewId, Long jobId, Exception ex) {
-        if (cancelIfDeletedOrCancelled(interviewId, jobId)) {
+    private void handleFailure(Long interviewId, Long jobId, Integer expectedVersion, Exception ex) {
+        if (shouldAbort(interviewId, jobId, expectedVersion)) {
             return;
         }
         String message = sanitizeErrorMessage(ex);
         log.warn("StageTwoExecutor failed: interviewId={}, jobId={}, reason={}", interviewId, jobId, message);
         transactionTemplate.executeWithoutResult(status -> {
-            if (store.isInterviewDeleted(interviewId) || isJobCancelled(jobId)) {
+            if (store.isInterviewDeleted(interviewId)) {
                 store.markJobCancelled(jobId, LocalDateTime.now());
                 return;
             }
-            store.markJobFailed(jobId, message, LocalDateTime.now());
+            if (expectedVersion == null && isJobCancelled(jobId)) {
+                store.markJobCancelled(jobId, LocalDateTime.now());
+                return;
+            }
+            boolean marked = store.markJobFailed(jobId, expectedVersion, message, LocalDateTime.now());
+            if (!marked) {
+                status.setRollbackOnly();
+                return;
+            }
             // Keep existing QAs, user notes, qa_count, qa_source_version, qa_manually_modified intact.
             store.updateInterviewStatusIfNotDeleted(interviewId, AnalysisStatus.EXTRACT_FAILED, message, false);
         });
     }
 
-    private boolean cancelIfDeletedOrCancelled(Long interviewId, Long jobId) {
-        if (store.isInterviewDeleted(interviewId) || isJobCancelled(jobId)) {
+    private boolean shouldAbort(Long interviewId, Long jobId, Integer expectedVersion) {
+        if (store.isInterviewDeleted(interviewId)) {
             store.markJobCancelled(jobId, LocalDateTime.now());
             return true;
         }
+        AnalysisJob job = store.findJobById(jobId);
+        if (job == null || job.getStatus() == JobStatus.CANCELLED) {
+            return true;
+        }
+        if (expectedVersion != null
+                && (job.getStatus() != JobStatus.RUNNING
+                        || !expectedVersion.equals(job.getExecutionVersion()))) {
+            log.warn("StageTwoExecutor lost execution ownership: jobId={}, expectedVersion={}, actualStatus={}, actualVersion={}",
+                    jobId, expectedVersion, job.getStatus(), job.getExecutionVersion());
+            return true;
+        }
         return false;
+    }
+
+    private void registerHeartbeat(Long jobId, Integer expectedVersion) {
+        if (heartbeatManager != null && expectedVersion != null) {
+            heartbeatManager.register(jobId, expectedVersion);
+        }
+    }
+
+    private void unregisterHeartbeat(Long jobId, Integer expectedVersion) {
+        if (heartbeatManager != null && expectedVersion != null) {
+            heartbeatManager.unregister(jobId, expectedVersion);
+        }
     }
 
     private boolean isJobCancelled(Long jobId) {
