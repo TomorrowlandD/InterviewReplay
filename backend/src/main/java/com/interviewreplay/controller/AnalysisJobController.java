@@ -5,6 +5,7 @@ import com.interviewreplay.entity.dto.AnalysisStatusView;
 import com.interviewreplay.entity.dto.ExtractQaRequest;
 import com.interviewreplay.entity.dto.JobAccepted;
 import com.interviewreplay.entity.dto.StageChanged;
+import com.interviewreplay.resilience.IngressRateLimit;
 import com.interviewreplay.service.AnalysisPipelineService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -31,6 +32,7 @@ public class AnalysisJobController {
         return Result.ok(analysisPipelineService.getAnalysisStatus(id));
     }
 
+    @IngressRateLimit
     @PostMapping("/jobs/retry")
     public ResponseEntity<Result<JobAccepted>> retry(@PathVariable Long id) {
         return ResponseEntity.status(HttpStatus.ACCEPTED)
@@ -42,6 +44,7 @@ public class AnalysisJobController {
         return Result.ok(analysisPipelineService.skipProofread(id));
     }
 
+    @IngressRateLimit
     @PostMapping("/jobs/extract-qa")
     public ResponseEntity<Result<JobAccepted>> extractQa(
             @PathVariable Long id,

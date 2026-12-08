@@ -7,6 +7,7 @@ import com.interviewreplay.entity.dto.MultipartInitResponse;
 import com.interviewreplay.entity.dto.SignPartsRequest;
 import com.interviewreplay.entity.dto.SignPartsResponse;
 import com.interviewreplay.integration.storage.PresignedUrlResult;
+import com.interviewreplay.resilience.IngressRateLimit;
 import com.interviewreplay.service.AudioService;
 import com.interviewreplay.service.MultipartAudioUploadService;
 import jakarta.validation.Valid;
@@ -35,6 +36,7 @@ public class AudioController {
         this.multipartAudioUploadService = multipartAudioUploadService;
     }
 
+    @IngressRateLimit
     @PostMapping(value = "/audio", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Result<JobAccepted>> uploadAudio(
             @PathVariable Long id,
@@ -58,6 +60,7 @@ public class AudioController {
         return Result.ok(multipartAudioUploadService.signParts(id, uploadId, request));
     }
 
+    @IngressRateLimit
     @PostMapping("/audio/multipart/{uploadId}/complete")
     public ResponseEntity<Result<JobAccepted>> completeMultipartUpload(
             @PathVariable Long id,

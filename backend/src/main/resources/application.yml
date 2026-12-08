@@ -68,6 +68,11 @@ analysis:
     compensate-delay-seconds: ${ANALYSIS_MQ_COMPENSATE_DELAY_SECONDS:15}
     compensate-max-retries: ${ANALYSIS_MQ_COMPENSATE_MAX_RETRIES:5}
     compensate-batch-size: ${ANALYSIS_MQ_COMPENSATE_BATCH_SIZE:50}
+  redis:
+    address: ${REDIS_ADDRESS:redis://127.0.0.1:6379}
+    password: ${REDIS_PASSWORD:}
+    database: ${REDIS_DATABASE:0}
+    lock-watchdog-timeout-ms: ${ANALYSIS_DEDUP_LOCK_WATCHDOG_TIMEOUT_MS:30000}
   dedup:
     enabled: ${ANALYSIS_DEDUP_ENABLED:false}
     redis-address: ${REDIS_ADDRESS:redis://127.0.0.1:6379}
@@ -76,3 +81,21 @@ analysis:
     lock-wait-seconds: ${ANALYSIS_DEDUP_LOCK_WAIT_SECONDS:3}
     lock-watchdog-timeout-ms: ${ANALYSIS_DEDUP_LOCK_WATCHDOG_TIMEOUT_MS:30000}
     lock-key-prefix: ${ANALYSIS_DEDUP_LOCK_KEY_PREFIX:lock:analysis:dedup}
+  rate-limit:
+    enabled: ${ANALYSIS_RATE_LIMIT_ENABLED:false}
+    key-prefix: ${ANALYSIS_RATE_LIMIT_KEY_PREFIX:rl}
+    ingress:
+      capacity: ${ANALYSIS_RL_INGRESS_CAPACITY:10}
+      refill-tokens-per-second: ${ANALYSIS_RL_INGRESS_REFILL_PER_SEC:2.0}
+    egress:
+      asr-capacity: ${ANALYSIS_RL_EGRESS_ASR_CAPACITY:4}
+      asr-refill-tokens-per-second: ${ANALYSIS_RL_EGRESS_ASR_REFILL_PER_SEC:1.0}
+      llm-capacity: ${ANALYSIS_RL_EGRESS_LLM_CAPACITY:6}
+      llm-refill-tokens-per-second: ${ANALYSIS_RL_EGRESS_LLM_REFILL_PER_SEC:2.0}
+      max-wait-ms: ${ANALYSIS_RL_EGRESS_MAX_WAIT_MS:2000}
+      poll-interval-ms: ${ANALYSIS_RL_EGRESS_POLL_INTERVAL_MS:200}
+  retry:
+    enabled: ${ANALYSIS_RETRY_ENABLED:true}
+    max-retries: ${ANALYSIS_RETRY_MAX_RETRIES:2}
+    base-delay-ms: ${ANALYSIS_RETRY_BASE_DELAY_MS:500}
+    max-delay-ms: ${ANALYSIS_RETRY_MAX_DELAY_MS:4000}

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.interviewreplay.common.QaCategory;
 import com.interviewreplay.config.DeepSeekProperties;
+import com.interviewreplay.integration.ExternalApiException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -15,6 +16,10 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -22,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 @Service
@@ -69,7 +75,7 @@ public class DeepSeekLlmClient implements LlmClient {
 
     @Override
     public ProofreadResult proofreadTranscript(List<TranscriptPromptLine> lines) {
-        Reply reply = complete(PROOFREAD, lines);
+        Reply reply = complete("proofreadTranscript", PROOFREAD, lines);
         var ids = lineIds(lines);
         var seen = new HashSet<Integer>();
         var patches = new ArrayList<TranscriptPatch>();
@@ -87,7 +93,7 @@ public class DeepSeekLlmClient implements LlmClient {
 
     @Override
     public QaExtractResult extractQaList(List<TranscriptPromptLine> lines) {
-        Reply reply = complete(EXTRACT, lines);
+        Reply reply = complete("extractQaList", EXTRACT, lines);
         var ids = lineIds(lines);
         var items = new ArrayList<ExtractedQa>();
         for (var item : array(reply.content(), "qa_list")) {
@@ -102,7 +108,7 @@ public class DeepSeekLlmClient implements LlmClient {
         return new QaExtractResult(List.copyOf(items), reply.promptTokens(), reply.completionTokens(), reply.finishReason());
     }
 
-    private Reply complete(String systemPrompt, List<TranscriptPromptLine> lines) {
+    private Reply complete(String operation, String systemPrompt, List<TranscriptPromptLine> lines) {
         String transcript = lines.stream().map(line -> "[%d] [S%s] %s".formatted(line.seqId(), line.speakerId(),
                 line.text().replaceAll("\\R", " "))).collect(Collectors.joining("\n"));
         var body = Map.of("model", properties.getModel(), "response_format", Map.of("type", "json_object"),
@@ -123,10 +129,49 @@ public class DeepSeekLlmClient implements LlmClient {
             var usage = response.path("usage");
             return new Reply(content, tokenCount(usage, "prompt_tokens"), tokenCount(usage, "completion_tokens"), reason);
         } catch (RestClientResponseException ex) {
-            throw new IllegalStateException("DeepSeek HTTP " + ex.getStatusCode().value());
-        } catch (RestClientException | JsonProcessingException ex) {
-            throw new IllegalStateException("DeepSeek 请求失败或返回无效 JSON");
+            int status = ex.getStatusCode().value();
+            boolean retryable = isRetryableHttpStatus(status);
+            throw new ExternalApiException(
+                    "deepseek", operation, status, retryable, "DeepSeek HTTP " + status, ex);
+        } catch (JsonProcessingException ex) {
+            throw new ExternalApiException(
+                    "deepseek", operation, null, false, "DeepSeek 返回无效 JSON", ex);
+        } catch (RestClientException ex) {
+            if (hasCause(ex, JsonProcessingException.class)) {
+                throw new ExternalApiException(
+                        "deepseek", operation, null, false, "DeepSeek 返回无效 JSON", ex);
+            }
+            if (isTimeoutError(ex)) {
+                throw new ExternalApiException(
+                        "deepseek", operation, null, false, "DeepSeek 请求超时", ex);
+            }
+            boolean retryable = hasCause(ex, ConnectException.class) || hasCause(ex, UnknownHostException.class);
+            throw new ExternalApiException(
+                    "deepseek", operation, null, retryable, "DeepSeek 请求失败", ex);
         }
+    }
+
+    private static boolean isRetryableHttpStatus(int status) {
+        return status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
+    }
+
+    private static boolean isTimeoutError(Throwable ex) {
+        return hasCause(ex, SocketTimeoutException.class)
+                || hasCause(ex, HttpTimeoutException.class)
+                || hasCause(ex, TimeoutException.class);
+    }
+
+    private static boolean hasCause(Throwable ex, Class<? extends Throwable> targetType) {
+        Throwable cursor = ex;
+        int depth = 0;
+        while (cursor != null && depth < 10) {
+            if (targetType.isInstance(cursor)) {
+                return true;
+            }
+            cursor = cursor.getCause();
+            depth++;
+        }
+        return false;
     }
 
     private static Set<Integer> lineIds(List<TranscriptPromptLine> lines) {

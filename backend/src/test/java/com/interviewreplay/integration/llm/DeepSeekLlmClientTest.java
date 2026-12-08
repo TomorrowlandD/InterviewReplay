@@ -1,16 +1,23 @@
 package com.interviewreplay.integration.llm;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.interviewreplay.common.QaCategory;
 import com.interviewreplay.config.DeepSeekProperties;
+import com.interviewreplay.integration.ExternalApiException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.util.List;
 import java.util.Map;
 
@@ -76,7 +83,8 @@ class DeepSeekLlmClientTest {
             "{\"qa_list\":[{\"start_seq_id\":12,\"end_seq_id\":15,\"category\":\"八股基础\"}]}"})
     void rejectsMalformedJsonStructureUnknownCategoryAndInvalidAnchors(String content) throws Exception {
         respond("stop", content);
-        assertThatThrownBy(() -> llm.extractQaList(LINES)).isInstanceOfAny(IllegalStateException.class, IllegalArgumentException.class);
+        assertThatThrownBy(() -> llm.extractQaList(LINES))
+                .isInstanceOfAny(IllegalStateException.class, IllegalArgumentException.class, ExternalApiException.class);
         server.verify();
     }
 
@@ -90,9 +98,88 @@ class DeepSeekLlmClientTest {
     }
 
     @Test
-    void redactsProviderErrorBody() {
+    void redactsProviderErrorBodyAndPreservesCause() {
         server.expect(requestTo(BASE + "/chat/completions")).andRespond(withServerError().body("private transcript"));
-        assertThatThrownBy(() -> llm.extractQaList(LINES)).hasMessage("DeepSeek HTTP 500").hasNoCause();
+        assertThatThrownBy(() -> llm.extractQaList(LINES))
+                .isInstanceOf(ExternalApiException.class)
+                .hasMessage("DeepSeek HTTP 500")
+                .hasCauseInstanceOf(RestClientResponseException.class)
+                .satisfies(ex -> {
+                    ExternalApiException apiEx = (ExternalApiException) ex;
+                    assertThat(apiEx.getProvider()).isEqualTo("deepseek");
+                    assertThat(apiEx.getOperation()).isEqualTo("extractQaList");
+                    assertThat(apiEx.getHttpStatus()).isEqualTo(500);
+                    assertThat(apiEx.isRetryable()).isTrue();
+                    assertThat(apiEx.getMessage()).doesNotContain("private transcript");
+                });
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {429, 500, 502, 503, 504})
+    void marksTransientHttpErrorsRetryable(int status) {
+        server.expect(requestTo(BASE + "/chat/completions"))
+                .andRespond(withStatus(HttpStatus.valueOf(status)));
+        assertThatThrownBy(() -> llm.proofreadTranscript(LINES))
+                .isInstanceOf(ExternalApiException.class)
+                .hasCauseInstanceOf(RestClientResponseException.class)
+                .satisfies(ex -> {
+                    ExternalApiException apiEx = (ExternalApiException) ex;
+                    assertThat(apiEx.getHttpStatus()).isEqualTo(status);
+                    assertThat(apiEx.isRetryable()).isTrue();
+                });
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {400, 401, 403, 404})
+    void marksClientErrorsNonRetryable(int status) {
+        server.expect(requestTo(BASE + "/chat/completions"))
+                .andRespond(withStatus(HttpStatus.valueOf(status)));
+        assertThatThrownBy(() -> llm.proofreadTranscript(LINES))
+                .isInstanceOf(ExternalApiException.class)
+                .hasCauseInstanceOf(RestClientResponseException.class)
+                .satisfies(ex -> {
+                    ExternalApiException apiEx = (ExternalApiException) ex;
+                    assertThat(apiEx.getHttpStatus()).isEqualTo(status);
+                    assertThat(apiEx.isRetryable()).isFalse();
+                });
+        server.verify();
+    }
+
+    @Test
+    void preservesCauseAndMarksReadTimeoutNonRetryable() {
+        server.expect(requestTo(BASE + "/chat/completions"))
+                .andRespond(request -> {
+                    throw new ResourceAccessException("I/O error", new SocketTimeoutException("Read timed out"));
+                });
+        assertThatThrownBy(() -> llm.extractQaList(LINES))
+                .isInstanceOf(ExternalApiException.class)
+                .hasRootCauseInstanceOf(SocketTimeoutException.class)
+                .satisfies(ex -> assertThat(((ExternalApiException) ex).isRetryable()).isFalse());
+        server.verify();
+    }
+
+    @Test
+    void preservesCauseAndMarksConnectExceptionRetryable() {
+        server.expect(requestTo(BASE + "/chat/completions"))
+                .andRespond(request -> {
+                    throw new ResourceAccessException("I/O error", new ConnectException("Connection refused"));
+                });
+        assertThatThrownBy(() -> llm.extractQaList(LINES))
+                .isInstanceOf(ExternalApiException.class)
+                .hasRootCauseInstanceOf(ConnectException.class)
+                .satisfies(ex -> assertThat(((ExternalApiException) ex).isRetryable()).isTrue());
+        server.verify();
+    }
+
+    @Test
+    void preservesCauseAndMarksInvalidJsonNonRetryable() throws Exception {
+        respond("stop", "{not-json");
+        assertThatThrownBy(() -> llm.extractQaList(LINES))
+                .isInstanceOf(ExternalApiException.class)
+                .hasCauseInstanceOf(JsonProcessingException.class)
+                .satisfies(ex -> assertThat(((ExternalApiException) ex).isRetryable()).isFalse());
         server.verify();
     }
 
