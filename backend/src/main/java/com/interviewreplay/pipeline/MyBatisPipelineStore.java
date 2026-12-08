@@ -126,6 +126,68 @@ public class MyBatisPipelineStore implements PipelineStore {
     }
 
     @Override
+    public boolean updateNormalizedAudioIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            String normalizedAudioKey,
+            Long audioDurationMs) {
+        if (!updateNormalizedAudioIfNotDeleted(interviewId, normalizedAudioKey, audioDurationMs)) {
+            return false;
+        }
+        if (expectedVersion != null) {
+            return updateJobStage(jobId, expectedVersion, JobStage.TRANSCRIBING);
+        }
+        if (isJobCancelled(jobId)) {
+            return false;
+        }
+        return updateJobStage(jobId, JobStage.TRANSCRIBING);
+    }
+
+    @Override
+    public boolean clearNormalizedAudioKeyIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion) {
+        int updated = interviewRecordMapper.update(null, new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, interviewId)
+                .eq(InterviewRecord::getDeleted, false)
+                .set(InterviewRecord::getNormalizedAudioKey, null)
+                .set(InterviewRecord::getAudioDurationMs, null)
+                .set(InterviewRecord::getAnalysisStatus, AnalysisStatus.TRANSCODING)
+                .set(InterviewRecord::getLastErrorMessage, null));
+        if (updated != 1) {
+            return false;
+        }
+        if (expectedVersion != null) {
+            return updateJobStage(jobId, expectedVersion, JobStage.TRANSCODING);
+        }
+        return !isJobCancelled(jobId);
+    }
+
+    @Override
+    public boolean advanceToProofreadingIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion) {
+        int updated = interviewRecordMapper.update(null, new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, interviewId)
+                .eq(InterviewRecord::getDeleted, false)
+                .set(InterviewRecord::getAnalysisStatus, AnalysisStatus.PROOFREADING)
+                .set(InterviewRecord::getLastErrorMessage, null));
+        if (updated != 1) {
+            return false;
+        }
+        if (expectedVersion != null) {
+            return updateJobStage(jobId, expectedVersion, JobStage.PROOFREADING);
+        }
+        if (isJobCancelled(jobId)) {
+            return false;
+        }
+        return updateJobStage(jobId, JobStage.PROOFREADING);
+    }
+
+    @Override
     public void insertJob(AnalysisJob job) {
         analysisJobMapper.insert(job);
     }
@@ -169,7 +231,8 @@ public class MyBatisPipelineStore implements PipelineStore {
         LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
                 .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
-                .set(AnalysisJob::getStatus, JobStatus.RUNNING);
+                .set(AnalysisJob::getStatus, JobStatus.RUNNING)
+                .setSql("execution_version = execution_version + 1");
         if (stage != null) {
             wrapper.set(AnalysisJob::getCurrentStage, stage);
         }
@@ -180,12 +243,113 @@ public class MyBatisPipelineStore implements PipelineStore {
     }
 
     @Override
+    public Integer claimQueuedJobWithLease(
+            Long jobId,
+            JobStage stage,
+            LocalDateTime startedAt,
+            LocalDateTime leaseExpireAt) {
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .set(AnalysisJob::getStatus, JobStatus.RUNNING)
+                .setSql("execution_version = execution_version + 1")
+                .set(AnalysisJob::getLeaseExpireAt, leaseExpireAt);
+        if (stage != null) {
+            wrapper.set(AnalysisJob::getCurrentStage, stage);
+        }
+        if (startedAt != null) {
+            wrapper.set(AnalysisJob::getStartedAt, startedAt);
+        }
+        if (analysisJobMapper.update(null, wrapper) != 1) {
+            return null;
+        }
+        AnalysisJob claimed = analysisJobMapper.selectById(jobId);
+        if (claimed == null || claimed.getStatus() != JobStatus.RUNNING) {
+            return null;
+        }
+        return claimed.getExecutionVersion() != null ? claimed.getExecutionVersion() : 1;
+    }
+
+    @Override
+    public boolean renewJobLease(Long jobId, int expectedVersion, LocalDateTime newLeaseExpireAt) {
+        return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                .eq(AnalysisJob::getExecutionVersion, expectedVersion)
+                .set(AnalysisJob::getLeaseExpireAt, newLeaseExpireAt)) == 1;
+    }
+
+    @Override
+    public List<AnalysisJob> findExpiredRunningJobs(LocalDateTime cutoff, int limit) {
+        int safeLimit = Math.max(1, limit);
+        return analysisJobMapper.selectList(new LambdaQueryWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                .isNotNull(AnalysisJob::getLeaseExpireAt)
+                .lt(AnalysisJob::getLeaseExpireAt, cutoff)
+                .orderByAsc(AnalysisJob::getLeaseExpireAt)
+                .orderByAsc(AnalysisJob::getId)
+                .last("LIMIT " + safeLimit));
+    }
+
+    @Override
+    public boolean reclaimExpiredRunningJob(
+            Long jobId,
+            int expectedVersion,
+            LocalDateTime cutoff,
+            LocalDateTime reclaimedAt) {
+        LocalDateTime ts = reclaimedAt != null ? reclaimedAt : LocalDateTime.now();
+        return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                .eq(AnalysisJob::getExecutionVersion, expectedVersion)
+                .isNotNull(AnalysisJob::getLeaseExpireAt)
+                .lt(AnalysisJob::getLeaseExpireAt, cutoff)
+                .set(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .setSql("execution_version = execution_version + 1")
+                .setSql("recovery_count = recovery_count + 1")
+                .set(AnalysisJob::getLeaseExpireAt, null)
+                .set(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
+                .set(AnalysisJob::getMqSendRetryCount, 0)
+                .set(AnalysisJob::getMqLastSendAt, ts)) == 1;
+    }
+
+    @Override
+    public boolean markExpiredJobRecoveryExhausted(
+            Long jobId,
+            int expectedVersion,
+            LocalDateTime cutoff,
+            String errorMessage,
+            LocalDateTime finishedAt) {
+        LocalDateTime ts = finishedAt != null ? finishedAt : LocalDateTime.now();
+        return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
+                .eq(AnalysisJob::getId, jobId)
+                .eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                .eq(AnalysisJob::getExecutionVersion, expectedVersion)
+                .isNotNull(AnalysisJob::getLeaseExpireAt)
+                .lt(AnalysisJob::getLeaseExpireAt, cutoff)
+                .set(AnalysisJob::getStatus, JobStatus.FAILED)
+                .setSql("execution_version = execution_version + 1")
+                .set(AnalysisJob::getLeaseExpireAt, null)
+                .set(AnalysisJob::getErrorMessage, truncate(errorMessage))
+                .set(AnalysisJob::getFinishedAt, ts)) == 1;
+    }
+
+    @Override
     public boolean releaseRunningJobToQueued(Long jobId, String errorMessage) {
+        return releaseRunningJobToQueued(jobId, null, errorMessage);
+    }
+
+    @Override
+    public boolean releaseRunningJobToQueued(Long jobId, Integer expectedVersion, String errorMessage) {
         LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
                 .eq(AnalysisJob::getStatus, JobStatus.RUNNING)
                 .set(AnalysisJob::getStatus, JobStatus.QUEUED)
+                .set(AnalysisJob::getLeaseExpireAt, null)
                 .set(AnalysisJob::getErrorMessage, truncate(errorMessage));
+        if (expectedVersion != null) {
+            wrapper.eq(AnalysisJob::getExecutionVersion, expectedVersion);
+        }
         return analysisJobMapper.update(null, wrapper) == 1;
     }
 
@@ -232,7 +396,7 @@ public class MyBatisPipelineStore implements PipelineStore {
         return analysisJobMapper.selectList(new LambdaQueryWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getMqSendStatus, MqSendStatus.PENDING)
                 .eq(AnalysisJob::getStatus, JobStatus.QUEUED)
-                .le(AnalysisJob::getCreatedAt, cutoff)
+                .apply("COALESCE(mq_last_send_at, created_at) <= {0}", cutoff)
                 .orderByAsc(AnalysisJob::getCreatedAt)
                 .orderByAsc(AnalysisJob::getId)
                 .last("LIMIT " + safeLimit));
@@ -259,18 +423,40 @@ public class MyBatisPipelineStore implements PipelineStore {
 
     @Override
     public boolean updateJobStage(Long jobId, JobStage stage) {
-        return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
+        return updateJobStage(jobId, null, stage);
+    }
+
+    @Override
+    public boolean updateJobStage(Long jobId, Integer expectedVersion, JobStage stage) {
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
-                .in(AnalysisJob::getStatus, INCOMPLETE_STATUSES)
-                .set(AnalysisJob::getCurrentStage, stage)) == 1;
+                .set(AnalysisJob::getCurrentStage, stage);
+        if (expectedVersion != null) {
+            wrapper.eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                    .eq(AnalysisJob::getExecutionVersion, expectedVersion);
+        } else {
+            wrapper.in(AnalysisJob::getStatus, INCOMPLETE_STATUSES);
+        }
+        return analysisJobMapper.update(null, wrapper) == 1;
     }
 
     @Override
     public boolean updateJobExternalTaskId(Long jobId, String externalTaskId) {
-        return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
+        return updateJobExternalTaskId(jobId, null, externalTaskId);
+    }
+
+    @Override
+    public boolean updateJobExternalTaskId(Long jobId, Integer expectedVersion, String externalTaskId) {
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
-                .in(AnalysisJob::getStatus, INCOMPLETE_STATUSES)
-                .set(AnalysisJob::getExternalTaskId, externalTaskId)) == 1;
+                .set(AnalysisJob::getExternalTaskId, externalTaskId);
+        if (expectedVersion != null) {
+            wrapper.eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                    .eq(AnalysisJob::getExecutionVersion, expectedVersion);
+        } else {
+            wrapper.in(AnalysisJob::getStatus, INCOMPLETE_STATUSES);
+        }
+        return analysisJobMapper.update(null, wrapper) == 1;
     }
 
     @Override
@@ -279,12 +465,28 @@ public class MyBatisPipelineStore implements PipelineStore {
             Integer promptTokens,
             Integer completionTokens,
             LocalDateTime finishedAt) {
+        return markJobSucceeded(jobId, null, promptTokens, completionTokens, finishedAt);
+    }
+
+    @Override
+    public boolean markJobSucceeded(
+            Long jobId,
+            Integer expectedVersion,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
         LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
-                .in(AnalysisJob::getStatus, INCOMPLETE_STATUSES)
                 .set(AnalysisJob::getStatus, JobStatus.SUCCEEDED)
+                .set(AnalysisJob::getLeaseExpireAt, null)
                 .set(AnalysisJob::getErrorMessage, null)
                 .set(AnalysisJob::getFinishedAt, finishedAt);
+        if (expectedVersion != null) {
+            wrapper.eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                    .eq(AnalysisJob::getExecutionVersion, expectedVersion);
+        } else {
+            wrapper.in(AnalysisJob::getStatus, INCOMPLETE_STATUSES);
+        }
         if (promptTokens != null) {
             wrapper.set(AnalysisJob::getPromptTokens, promptTokens);
         }
@@ -296,12 +498,28 @@ public class MyBatisPipelineStore implements PipelineStore {
 
     @Override
     public boolean markJobFailed(Long jobId, String errorMessage, LocalDateTime finishedAt) {
-        return analysisJobMapper.update(null, new LambdaUpdateWrapper<AnalysisJob>()
+        return markJobFailed(jobId, null, errorMessage, finishedAt);
+    }
+
+    @Override
+    public boolean markJobFailed(
+            Long jobId,
+            Integer expectedVersion,
+            String errorMessage,
+            LocalDateTime finishedAt) {
+        LambdaUpdateWrapper<AnalysisJob> wrapper = new LambdaUpdateWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getId, jobId)
-                .in(AnalysisJob::getStatus, INCOMPLETE_STATUSES)
                 .set(AnalysisJob::getStatus, JobStatus.FAILED)
+                .set(AnalysisJob::getLeaseExpireAt, null)
                 .set(AnalysisJob::getErrorMessage, errorMessage)
-                .set(AnalysisJob::getFinishedAt, finishedAt)) == 1;
+                .set(AnalysisJob::getFinishedAt, finishedAt);
+        if (expectedVersion != null) {
+            wrapper.eq(AnalysisJob::getStatus, JobStatus.RUNNING)
+                    .eq(AnalysisJob::getExecutionVersion, expectedVersion);
+        } else {
+            wrapper.in(AnalysisJob::getStatus, INCOMPLETE_STATUSES);
+        }
+        return analysisJobMapper.update(null, wrapper) == 1;
     }
 
     @Override
@@ -310,6 +528,7 @@ public class MyBatisPipelineStore implements PipelineStore {
                 .eq(AnalysisJob::getId, jobId)
                 .in(AnalysisJob::getStatus, INCOMPLETE_STATUSES)
                 .set(AnalysisJob::getStatus, JobStatus.CANCELLED)
+                .set(AnalysisJob::getLeaseExpireAt, null)
                 .set(AnalysisJob::getFinishedAt, finishedAt)) == 1;
     }
 
@@ -357,6 +576,19 @@ public class MyBatisPipelineStore implements PipelineStore {
             Long audioDurationMs,
             List<TranscriptSegment> segments,
             LocalDateTime finishedAt) {
+        return saveReusedTranscriptAndCompleteIfNotDeleted(
+                interviewId, jobId, null, normalizedAudioKey, audioDurationMs, segments, finishedAt);
+    }
+
+    @Override
+    public boolean saveReusedTranscriptAndCompleteIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments,
+            LocalDateTime finishedAt) {
         LambdaUpdateWrapper<InterviewRecord> wrapper = new LambdaUpdateWrapper<InterviewRecord>()
                 .eq(InterviewRecord::getId, interviewId)
                 .eq(InterviewRecord::getDeleted, false)
@@ -371,17 +603,32 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (updated != 1) {
             return false;
         }
-        if (isJobCancelled(jobId)) {
+        if (expectedVersion == null && isJobCancelled(jobId)) {
+            return false;
+        }
+        if (!markJobSucceeded(jobId, expectedVersion, 0, 0, finishedAt)) {
             return false;
         }
         replaceTranscriptSegments(interviewId, segments);
-        return markJobSucceeded(jobId, 0, 0, finishedAt);
+        return true;
     }
 
     @Override
     public boolean saveReusedRawTranscriptForProofreadIfNotDeleted(
             Long interviewId,
             Long jobId,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments) {
+        return saveReusedRawTranscriptForProofreadIfNotDeleted(
+                interviewId, jobId, null, normalizedAudioKey, audioDurationMs, segments);
+    }
+
+    @Override
+    public boolean saveReusedRawTranscriptForProofreadIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
             String normalizedAudioKey,
             Long audioDurationMs,
             List<TranscriptSegment> segments) {
@@ -399,11 +646,13 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (updated != 1) {
             return false;
         }
-        if (isJobCancelled(jobId)) {
+        if (expectedVersion == null && isJobCancelled(jobId)) {
+            return false;
+        }
+        if (!updateJobStage(jobId, expectedVersion, JobStage.PROOFREADING)) {
             return false;
         }
         replaceTranscriptSegments(interviewId, segments);
-        updateJobStage(jobId, JobStage.PROOFREADING);
         return true;
     }
 
@@ -427,6 +676,15 @@ public class MyBatisPipelineStore implements PipelineStore {
             Long interviewId,
             Long jobId,
             List<TranscriptSegment> segments) {
+        return saveTranscriptSegmentsIfNotDeleted(interviewId, jobId, null, segments);
+    }
+
+    @Override
+    public boolean saveTranscriptSegmentsIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            List<TranscriptSegment> segments) {
         // Lock interview row first with deleted = 0 to serialize against concurrent DELETE.
         int updated = interviewRecordMapper.update(null, new LambdaUpdateWrapper<InterviewRecord>()
                 .eq(InterviewRecord::getId, interviewId)
@@ -437,22 +695,13 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (updated != 1) {
             return false;
         }
-        if (isJobCancelled(jobId)) {
+        if (expectedVersion == null && isJobCancelled(jobId)) {
             return false;
         }
-        List<Long> existingSegmentIds = transcriptSegmentMapper.selectList(new LambdaQueryWrapper<TranscriptSegment>()
-                        .select(TranscriptSegment::getId)
-                        .eq(TranscriptSegment::getInterviewId, interviewId))
-                .stream()
-                .map(TranscriptSegment::getId)
-                .toList();
-        if (!existingSegmentIds.isEmpty()) {
-            transcriptSegmentMapper.deleteByIds(existingSegmentIds);
+        if (!updateJobStage(jobId, expectedVersion, JobStage.PROOFREADING)) {
+            return false;
         }
-        for (TranscriptSegment segment : segments) {
-            transcriptSegmentMapper.insert(segment);
-        }
-        updateJobStage(jobId, JobStage.PROOFREADING);
+        replaceTranscriptSegments(interviewId, segments);
         return true;
     }
 
@@ -460,6 +709,19 @@ public class MyBatisPipelineStore implements PipelineStore {
     public boolean applyProofreadPatchesIfNotDeleted(
             Long interviewId,
             Long jobId,
+            List<TranscriptPatch> patches,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
+        return applyProofreadPatchesIfNotDeleted(
+                interviewId, jobId, null, patches, promptTokens, completionTokens, finishedAt);
+    }
+
+    @Override
+    public boolean applyProofreadPatchesIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
             List<TranscriptPatch> patches,
             Integer promptTokens,
             Integer completionTokens,
@@ -472,7 +734,10 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (updated != 1) {
             return false;
         }
-        if (isJobCancelled(jobId)) {
+        if (expectedVersion == null && isJobCancelled(jobId)) {
+            return false;
+        }
+        if (!markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt)) {
             return false;
         }
         if (patches != null) {
@@ -496,13 +761,27 @@ public class MyBatisPipelineStore implements PipelineStore {
                 transcriptSegmentMapper.update(null, wrapper);
             }
         }
-        return markJobSucceeded(jobId, promptTokens, completionTokens, finishedAt);
+        return true;
     }
 
     @Override
     public boolean atomicallyReplaceQasIfNotDeleted(
             Long interviewId,
             Long jobId,
+            int inputTranscriptVersion,
+            List<InterviewQa> newQas,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
+        return atomicallyReplaceQasIfNotDeleted(
+                interviewId, jobId, null, inputTranscriptVersion, newQas, promptTokens, completionTokens, finishedAt);
+    }
+
+    @Override
+    public boolean atomicallyReplaceQasIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
             int inputTranscriptVersion,
             List<InterviewQa> newQas,
             Integer promptTokens,
@@ -519,7 +798,10 @@ public class MyBatisPipelineStore implements PipelineStore {
         if (updated != 1) {
             return false;
         }
-        if (isJobCancelled(jobId)) {
+        if (expectedVersion == null && isJobCancelled(jobId)) {
+            return false;
+        }
+        if (!markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt)) {
             return false;
         }
         List<Long> existingQaIds = interviewQaMapper.selectList(new LambdaQueryWrapper<InterviewQa>()
@@ -534,7 +816,7 @@ public class MyBatisPipelineStore implements PipelineStore {
         for (InterviewQa qa : newQas) {
             interviewQaMapper.insert(qa);
         }
-        return markJobSucceeded(jobId, promptTokens, completionTokens, finishedAt);
+        return true;
     }
 
     private boolean isJobCancelled(Long jobId) {

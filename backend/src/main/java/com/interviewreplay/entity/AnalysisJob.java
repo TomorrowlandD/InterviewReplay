@@ -30,6 +30,9 @@ public class AnalysisJob {
     private String mqMsgId;
     private Integer mqSendRetryCount;
     private LocalDateTime mqLastSendAt;
+    private Integer executionVersion;
+    private LocalDateTime leaseExpireAt;
+    private Integer recoveryCount;
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
     private LocalDateTime createdAt;

@@ -40,6 +40,23 @@ public interface PipelineStore {
             String normalizedAudioKey,
             Long audioDurationMs);
 
+    boolean updateNormalizedAudioIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            String normalizedAudioKey,
+            Long audioDurationMs);
+
+    boolean clearNormalizedAudioKeyIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion);
+
+    boolean advanceToProofreadingIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion);
+
     void insertJob(AnalysisJob job);
 
     AnalysisJob findJobById(Long jobId);
@@ -52,7 +69,28 @@ public interface PipelineStore {
 
     boolean claimQueuedJob(Long jobId, JobStage stage, LocalDateTime startedAt);
 
+    Integer claimQueuedJobWithLease(Long jobId, JobStage stage, LocalDateTime startedAt, LocalDateTime leaseExpireAt);
+
+    boolean renewJobLease(Long jobId, int expectedVersion, LocalDateTime newLeaseExpireAt);
+
+    List<AnalysisJob> findExpiredRunningJobs(LocalDateTime cutoff, int limit);
+
+    boolean reclaimExpiredRunningJob(
+            Long jobId,
+            int expectedVersion,
+            LocalDateTime cutoff,
+            LocalDateTime reclaimedAt);
+
+    boolean markExpiredJobRecoveryExhausted(
+            Long jobId,
+            int expectedVersion,
+            LocalDateTime cutoff,
+            String errorMessage,
+            LocalDateTime finishedAt);
+
     boolean releaseRunningJobToQueued(Long jobId, String errorMessage);
+
+    boolean releaseRunningJobToQueued(Long jobId, Integer expectedVersion, String errorMessage);
 
     boolean markJobMqSent(Long jobId, String msgId, LocalDateTime sentAt);
 
@@ -70,11 +108,24 @@ public interface PipelineStore {
 
     boolean updateJobStage(Long jobId, JobStage stage);
 
+    boolean updateJobStage(Long jobId, Integer expectedVersion, JobStage stage);
+
     boolean updateJobExternalTaskId(Long jobId, String externalTaskId);
+
+    boolean updateJobExternalTaskId(Long jobId, Integer expectedVersion, String externalTaskId);
 
     boolean markJobSucceeded(Long jobId, Integer promptTokens, Integer completionTokens, LocalDateTime finishedAt);
 
+    boolean markJobSucceeded(
+            Long jobId,
+            Integer expectedVersion,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt);
+
     boolean markJobFailed(Long jobId, String errorMessage, LocalDateTime finishedAt);
+
+    boolean markJobFailed(Long jobId, Integer expectedVersion, String errorMessage, LocalDateTime finishedAt);
 
     boolean markJobCancelled(Long jobId, LocalDateTime finishedAt);
 
@@ -103,6 +154,15 @@ public interface PipelineStore {
             List<TranscriptSegment> segments,
             LocalDateTime finishedAt);
 
+    boolean saveReusedTranscriptAndCompleteIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments,
+            LocalDateTime finishedAt);
+
     /**
      * Atomically binds copied normalized audio, saves restored RAW transcript segments, initializes
      * transcript_version = 1, transitions interview to PROOFREADING, and advances job stage to
@@ -111,6 +171,14 @@ public interface PipelineStore {
     boolean saveReusedRawTranscriptForProofreadIfNotDeleted(
             Long interviewId,
             Long jobId,
+            String normalizedAudioKey,
+            Long audioDurationMs,
+            List<TranscriptSegment> segments);
+
+    boolean saveReusedRawTranscriptForProofreadIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
             String normalizedAudioKey,
             Long audioDurationMs,
             List<TranscriptSegment> segments);
@@ -124,6 +192,12 @@ public interface PipelineStore {
     boolean saveTranscriptSegmentsIfNotDeleted(
             Long interviewId,
             Long jobId,
+            List<TranscriptSegment> segments);
+
+    boolean saveTranscriptSegmentsIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
             List<TranscriptSegment> segments);
 
     /**
@@ -140,6 +214,15 @@ public interface PipelineStore {
             Integer completionTokens,
             LocalDateTime finishedAt);
 
+    boolean applyProofreadPatchesIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
+            List<TranscriptPatch> patches,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt);
+
     /**
      * Atomically replaces all interview_qa rows for the interview, updates qa_count,
      * qa_source_version, qa_manually_modified = false, analysis_status = COMPLETED,
@@ -150,6 +233,16 @@ public interface PipelineStore {
     boolean atomicallyReplaceQasIfNotDeleted(
             Long interviewId,
             Long jobId,
+            int inputTranscriptVersion,
+            List<InterviewQa> newQas,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt);
+
+    boolean atomicallyReplaceQasIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedVersion,
             int inputTranscriptVersion,
             List<InterviewQa> newQas,
             Integer promptTokens,

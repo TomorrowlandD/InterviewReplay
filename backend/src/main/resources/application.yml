@@ -99,3 +99,10 @@ analysis:
     max-retries: ${ANALYSIS_RETRY_MAX_RETRIES:2}
     base-delay-ms: ${ANALYSIS_RETRY_BASE_DELAY_MS:500}
     max-delay-ms: ${ANALYSIS_RETRY_MAX_DELAY_MS:4000}
+  recovery:
+    lease-enabled: ${ANALYSIS_RECOVERY_LEASE_ENABLED:true}
+    lease-duration-seconds: ${ANALYSIS_RECOVERY_LEASE_DURATION_SECONDS:300}
+    heartbeat-interval-ms: ${ANALYSIS_RECOVERY_HEARTBEAT_INTERVAL_MS:60000}
+    reaper-interval-ms: ${ANALYSIS_RECOVERY_REAPER_INTERVAL_MS:60000}
+    reaper-batch-size: ${ANALYSIS_RECOVERY_REAPER_BATCH_SIZE:50}
+    max-recovery-attempts: ${ANALYSIS_RECOVERY_MAX_ATTEMPTS:3}
