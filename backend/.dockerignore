@@ -1,0 +1,11 @@
+.env
+.env.*
+target/
+build/
+.gradle/
+*.log
+*.jar
+*.war
+.idea/
+.vscode/
+.DS_Store

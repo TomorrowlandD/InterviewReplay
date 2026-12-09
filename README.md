@@ -160,7 +160,31 @@ flowchart TB
 
 ---
 
-## 本地运行
+## 快速部署（Docker Compose 一键启动，推荐）
+
+无需安装 JDK、Maven、Node.js 或 FFmpeg，只需安装 **Docker（Compose v2）** 即可一键拉起完整六容器服务（前端 Nginx + 后端 Java 21/FFmpeg + MySQL 8 + Redis 7 + RocketMQ 5.3.1）：
+
+1. 从 GitHub Release 下载独立部署包 `interview-replay-deploy-vX.Y.Z.zip` 并解压（或直接进入本仓库 `deploy/` 目录）；
+2. 复制环境变量模板并填入 `MYSQL_PASSWORD`、阿里云 OSS（私有 Bucket）、`DASHSCOPE_API_KEY` 与 `DEEPSEEK_API_KEY`：
+   ```bash
+   cp .env.example .env          # Windows PowerShell 请使用 Copy-Item .env.example .env
+   ```
+3. 启动服务并访问统一入口 `http://127.0.0.1:8080`（默认仅绑定本机，不暴露中间件端口）：
+   ```bash
+   docker compose up -d
+   ```
+
+完整的 OSS 跨域（CORS）配置、Windows PowerShell 注意事项、数据备份与恢复、版本升级及常见问题排查，请参阅 **[deploy/DEPLOY.md](deploy/DEPLOY.md)**。
+
+> 如需从本仓库源码本地构建并启动全栈容器：
+> ```bash
+> cp deploy/.env.example deploy/.env
+> docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.build.yml --env-file deploy/.env up -d --build
+> ```
+
+---
+
+## 本地源码开发运行
 
 ### 环境要求
 
@@ -212,6 +236,8 @@ cp .env.example .env
 
   ```dotenv
   ANALYSIS_DISPATCHER_MODE=rocketmq
+  ROCKETMQ_NAME_SERVER=127.0.0.1:9876
+  ROCKETMQ_PRODUCER_GROUP=interview-analysis-producer-group
   ANALYSIS_DEDUP_ENABLED=true
   ANALYSIS_RATE_LIMIT_ENABLED=true
   ```
@@ -279,8 +305,9 @@ InterviewReplay/
 │       ├── components/          # 播放器、逐字稿编辑器、问答卡片、智能摘要面板、分片上传弹窗
 │       ├── api/ & types/        # 接口客户端、独立 Demo 数据层与类型定义
 │       └── utils/ & workers/    # 分片直传、断点续传与 Web Worker MD5 计算
-├── docker/                      # 本地中间件配置（RocketMQ Broker 配置）
-├── docker-compose.yml           # MySQL / Redis / RocketMQ 编排文件
+├── deploy/                      # 独立一键部署包（六容器 Compose 编排、配置模板与部署指南）
+├── docker/                      # 本地开发中间件配置（RocketMQ Broker 配置）
+├── docker-compose.yml           # 本地开发中间件编排文件（MySQL / Redis / RocketMQ）
 ├── .env.example                 # 环境变量模板
 └── README.md
 ```

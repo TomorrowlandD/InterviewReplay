@@ -1,0 +1,178 @@
+name: interview-replay
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    mem_limit: 768m
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:?请在 .env 中设置 MYSQL_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-interview_replay}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+08:00
+      - --innodb-buffer-pool-size=256M
+      - --max-connections=100
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+    networks:
+      - interview-replay-net
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      TZ: Asia/Shanghai
+    command:
+      - redis-server
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - interview-replay-net
+
+  rocketmq-namesrv:
+    image: apache/rocketmq:5.3.1
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      TZ: Asia/Shanghai
+      JAVA_OPT_EXT: "-Xms256m -Xmx512m -Xmn128m"
+    command: sh mqnamesrv
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9876'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks:
+      - interview-replay-net
+
+  rocketmq-broker:
+    image: apache/rocketmq:5.3.1
+    user: "0:0"
+    restart: unless-stopped
+    mem_limit: 1024m
+    depends_on:
+      rocketmq-namesrv:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      NAMESRV_ADDR: "rocketmq-namesrv:9876"
+      JAVA_OPT_EXT: "-Xms512m -Xmx768m -Xmn256m"
+    volumes:
+      - ./docker/rocketmq/broker-docker.conf:/home/rocketmq/rocketmq-5.3.1/conf/broker.conf:ro
+      - rocketmq_broker_store:/home/rocketmq/store
+    command: sh mqbroker -n rocketmq-namesrv:9876 -c /home/rocketmq/rocketmq-5.3.1/conf/broker.conf
+    healthcheck:
+      test: ["CMD-SHELL", "sh mqadmin clusterList -n rocketmq-namesrv:9876 | grep -q broker-a"]
+      interval: 20s
+      timeout: 15s
+      retries: 10
+      start_period: 25s
+    networks:
+      - interview-replay-net
+
+  backend:
+    image: ghcr.io/tomorrowlandd/interview-replay-backend:${APP_VERSION:-latest}
+    restart: unless-stopped
+    mem_limit: 1024m
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rocketmq-broker:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: 8080
+      JAVA_OPTS: ${BACKEND_JAVA_OPTS:--XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Duser.timezone=Asia/Shanghai}
+
+      # MySQL (Docker internal network)
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-interview_replay}
+      MYSQL_USERNAME: root
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在 .env 中设置 MYSQL_PASSWORD}
+
+      # Redis (Docker internal network)
+      REDIS_ADDRESS: redis://redis:6379
+      REDIS_PASSWORD: ""
+      REDIS_DATABASE: 0
+
+      # RocketMQ (Docker internal network)
+      ROCKETMQ_NAME_SERVER: rocketmq-namesrv:9876
+      ROCKETMQ_PRODUCER_GROUP: ${ROCKETMQ_PRODUCER_GROUP:-interview-analysis-producer-group}
+
+      # Aliyun OSS (Private Bucket)
+      OSS_ENDPOINT: ${OSS_ENDPOINT:?请在 .env 中设置 OSS_ENDPOINT}
+      OSS_REGION: ${OSS_REGION:-cn-beijing}
+      OSS_BUCKET_NAME: ${OSS_BUCKET_NAME:?请在 .env 中设置 OSS_BUCKET_NAME}
+      OSS_ACCESS_KEY_ID: ${OSS_ACCESS_KEY_ID:?请在 .env 中设置 OSS_ACCESS_KEY_ID}
+      OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:?请在 .env 中设置 OSS_ACCESS_KEY_SECRET}
+
+      # External AI Services
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:?请在 .env 中设置 DASHSCOPE_API_KEY}
+      DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/api/v1}
+      DASHSCOPE_MODEL: ${DASHSCOPE_MODEL:-paraformer-v2}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?请在 .env 中设置 DEEPSEEK_API_KEY}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+
+      # Pipeline & Engineering Switches (Full 6-container mode enabled by default)
+      ANALYSIS_DISPATCHER_MODE: rocketmq
+      ANALYSIS_DEDUP_ENABLED: ${ANALYSIS_DEDUP_ENABLED:-true}
+      ANALYSIS_RATE_LIMIT_ENABLED: ${ANALYSIS_RATE_LIMIT_ENABLED:-true}
+      ANALYSIS_RETRY_ENABLED: ${ANALYSIS_RETRY_ENABLED:-true}
+      ANALYSIS_RECOVERY_LEASE_ENABLED: ${ANALYSIS_RECOVERY_LEASE_ENABLED:-true}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
+    networks:
+      - interview-replay-net
+
+  frontend:
+    image: ghcr.io/tomorrowlandd/interview-replay-frontend:${APP_VERSION:-latest}
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - interview-replay-net
+
+networks:
+  interview-replay-net:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  rocketmq_broker_store:
