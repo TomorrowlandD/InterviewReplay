@@ -25,7 +25,7 @@
           :type="summary?.hasContent ? 'default' : 'primary'"
           :plain="!!summary?.hasContent"
           :loading="generating || isGenerating"
-          @click="emit('generate', Boolean(summary?.hasContent))"
+          @click="emit('generate', { forceRegenerate: Boolean(summary?.hasContent), isRetry: false })"
         >
           {{ summary?.hasContent ? '重新生成' : '生成智能摘要' }}
         </el-button>
@@ -60,7 +60,7 @@
           type="warning"
           plain
           :loading="generating"
-          @click="emit('generate', true)"
+          @click="emit('generate', { forceRegenerate: true, isRetry: false })"
         >
           基于最新逐字稿重新生成
         </el-button>
@@ -80,7 +80,7 @@
           type="danger"
           plain
           :loading="generating"
-          @click="emit('generate', true)"
+          @click="emit('generate', { forceRegenerate: true, isRetry: true })"
         >
           重试生成
         </el-button>
@@ -110,7 +110,7 @@
           v-if="canGenerate"
           type="primary"
           :loading="generating"
-          @click="emit('generate', false)"
+          @click="emit('generate', { forceRegenerate: false, isRetry: false })"
         >
           生成智能摘要
         </el-button>
@@ -393,7 +393,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'generate', forceRegenerate: boolean): void
+  (e: 'generate', options: { forceRegenerate: boolean; isRetry: boolean }): void
   (e: 'update', payload: UpdateSummaryPayload): void
   (
     e: 'jump-anchor',

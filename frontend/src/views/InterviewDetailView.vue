@@ -805,12 +805,41 @@ function handleJumpFromSummaryAnchor(anchor: {
   transcriptPaneRef.value?.scrollToSeq(anchor.startSeqId)
 }
 
-async function requestGenerateSummary(forceRegenerate: boolean, confirmedOverwrite = false) {
+async function requestGenerateSummary(
+  options: { forceRegenerate: boolean; isRetry?: boolean },
+  confirmedOverwrite = false
+) {
   if (!detail.value) return
+  const { forceRegenerate, isRetry = false } = options
+
+  // 1. 重确认：已人工修改过摘要时，直接走强确认弹窗（提供 Markdown 备份与版本号校验），避免重复弹窗
   if (smartSummary.value?.manuallyModified && !confirmedOverwrite) {
     pendingSummaryForceRegenerate.value = forceRegenerate
     summaryOverwriteDialogVisible.value = true
     return
+  }
+
+  // 2. 轻确认：已有摘要、未人工修改且非失败重试时，弹出精简确认防止误触消耗 Token
+  if (
+    !confirmedOverwrite &&
+    !isRetry &&
+    forceRegenerate &&
+    smartSummary.value?.hasContent &&
+    !smartSummary.value.manuallyModified
+  ) {
+    try {
+      await ElMessageBox.confirm(
+        '将重新调用大模型替换当前摘要（生成期间旧摘要保持只读，失败不会丢失），确认继续吗？',
+        '重新生成智能摘要',
+        {
+          type: 'info',
+          confirmButtonText: '确认重新生成',
+          cancelButtonText: '取消',
+        }
+      )
+    } catch {
+      return
+    }
   }
 
   summaryActionLoading.value = true
@@ -851,7 +880,7 @@ async function requestGenerateSummary(forceRegenerate: boolean, confirmedOverwri
 }
 
 function confirmOverwriteSummary() {
-  requestGenerateSummary(pendingSummaryForceRegenerate.value, true)
+  requestGenerateSummary({ forceRegenerate: pendingSummaryForceRegenerate.value, isRetry: true }, true)
 }
 
 async function handleUpdateSummary(payload: UpdateSummaryPayload) {
