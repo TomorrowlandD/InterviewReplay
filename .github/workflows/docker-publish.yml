@@ -33,6 +33,9 @@ jobs:
           java-version: '21'
           cache: maven
 
+      - name: Install FFmpeg for backend media tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Run backend unit tests
         working-directory: backend
         run: mvn test -B
