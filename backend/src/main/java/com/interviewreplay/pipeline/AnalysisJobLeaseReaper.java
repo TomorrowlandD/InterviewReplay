@@ -90,7 +90,8 @@ public class AnalysisJobLeaseReaper {
 
                 if (recoveryCount >= maxAttempts) {
                     PipelineStateMachine.assertTransition(JobStatus.RUNNING, JobStatus.FAILED);
-                    AnalysisStatus failedStatus = resolveFailedStatus(job);
+                    boolean isSummaryJob = job.getJobType() == JobType.GENERATE_SUMMARY;
+                    AnalysisStatus failedStatus = isSummaryJob ? null : resolveFailedStatus(job);
                     boolean marked = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                         if (store.isInterviewDeleted(interviewId)) {
                             store.markJobCancelled(jobId, cutoff);
@@ -101,14 +102,19 @@ public class AnalysisJobLeaseReaper {
                         if (!ok) {
                             return false;
                         }
-                        store.markInterviewFailedIfLatestJob(
-                                interviewId, jobId, failedStatus, RECOVERY_EXHAUSTED_MESSAGE);
+                        if (isSummaryJob) {
+                            store.markSummaryFailedIfActiveJob(interviewId, jobId, RECOVERY_EXHAUSTED_MESSAGE);
+                        } else {
+                            store.markInterviewFailedIfLatestJob(
+                                    interviewId, jobId, failedStatus, RECOVERY_EXHAUSTED_MESSAGE);
+                        }
                         return true;
                     }));
                     if (marked) {
                         log.error("ALERT: LeaseReaper marked recovery-exhausted jobId={}, interviewId={}, "
-                                        + "recoveryCount={}/{} as FAILED ({})",
-                                jobId, interviewId, recoveryCount, maxAttempts, failedStatus);
+                                        + "jobType={}, recoveryCount={}/{} as FAILED ({})",
+                                jobId, interviewId, job.getJobType(), recoveryCount, maxAttempts,
+                                isSummaryJob ? "SUMMARY_FAILED" : failedStatus);
                         handled++;
                     }
                     continue;

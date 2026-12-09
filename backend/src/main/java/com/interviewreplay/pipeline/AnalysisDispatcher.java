@@ -16,6 +16,10 @@ public interface AnalysisDispatcher {
         // Implemented by dispatchers that support startup ASR polling resumption.
     }
 
+    default void dispatchSummaryJob(Long jobId, Long interviewId) {
+        throw new UnsupportedOperationException("dispatchSummaryJob not implemented");
+    }
+
     static AnalysisStatus failedStatusFor(JobType jobType) {
         return switch (jobType) {
             case TRANSCRIBE_AND_PROOFREAD -> AnalysisStatus.TRANSCRIBE_FAILED;

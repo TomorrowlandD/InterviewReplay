@@ -47,7 +47,8 @@ public class AnalysisDlqConsumer {
         }
         Long interviewId = job.getInterviewId();
         JobType jobType = job.getJobType() != null ? job.getJobType() : message.getJobType();
-        AnalysisStatus failedStatus = resolveFailedStatus(job, jobType);
+        boolean isSummaryJob = jobType == JobType.GENERATE_SUMMARY;
+        AnalysisStatus failedStatus = isSummaryJob ? null : resolveFailedStatus(job, jobType);
         LocalDateTime now = LocalDateTime.now();
 
         transactionTemplate.executeWithoutResult(status -> {
@@ -57,10 +58,16 @@ public class AnalysisDlqConsumer {
                 return;
             }
             boolean markedJobFailed = store.markJobFailed(jobId, DLQ_EXHAUSTED_MESSAGE, now);
-            boolean updatedInterview = store.markInterviewFailedIfLatestJob(
-                    interviewId, jobId, failedStatus, DLQ_EXHAUSTED_MESSAGE);
-            log.error("ALERT: DLQ handled jobId={}, interviewId={}, markedJobFailed={}, updatedInterview={}",
-                    jobId, interviewId, markedJobFailed, updatedInterview);
+            if (isSummaryJob) {
+                boolean updatedSummary = store.markSummaryFailedIfActiveJob(interviewId, jobId, DLQ_EXHAUSTED_MESSAGE);
+                log.error("ALERT: DLQ handled summary jobId={}, interviewId={}, markedJobFailed={}, updatedSummary={}",
+                        jobId, interviewId, markedJobFailed, updatedSummary);
+            } else {
+                boolean updatedInterview = store.markInterviewFailedIfLatestJob(
+                        interviewId, jobId, failedStatus, DLQ_EXHAUSTED_MESSAGE);
+                log.error("ALERT: DLQ handled jobId={}, interviewId={}, markedJobFailed={}, updatedInterview={}",
+                        jobId, interviewId, markedJobFailed, updatedInterview);
+            }
         });
     }
 

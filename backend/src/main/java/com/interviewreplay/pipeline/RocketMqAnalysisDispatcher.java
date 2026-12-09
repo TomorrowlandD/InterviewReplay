@@ -129,6 +129,15 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
         sendAsync(jobId, interviewId, JobType.TRANSCRIBE_AND_PROOFREAD, true);
     }
 
+    @Override
+    public void dispatchSummaryJob(Long jobId, Long interviewId) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "RocketMqAnalysisDispatcher must be invoked outside an active transaction");
+        }
+        sendAsync(jobId, interviewId, JobType.GENERATE_SUMMARY, false);
+    }
+
     private Long dispatchInternal(
             Long interviewId,
             Set<AnalysisStatus> allowedStatuses,

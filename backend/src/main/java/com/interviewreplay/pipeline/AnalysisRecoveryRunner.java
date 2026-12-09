@@ -2,6 +2,7 @@ package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.JobStage;
+import com.interviewreplay.common.JobType;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.service.InterviewCleanupService;
@@ -167,6 +168,15 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
             log.info("Recovery resuming ASR polling for jobId={}, interviewId={}, externalTaskId={}",
                     jobId, interviewId, job.getExternalTaskId());
             dispatcher.resumeAsrPolling(jobId, interviewId);
+            return;
+        }
+
+        if (job.getJobType() == JobType.GENERATE_SUMMARY) {
+            transactionTemplate.executeWithoutResult(status -> {
+                store.markJobFailed(jobId, RESTART_INTERRUPTED_MESSAGE, LocalDateTime.now());
+                store.markSummaryFailedIfActiveJob(interviewId, jobId, RESTART_INTERRUPTED_MESSAGE);
+            });
+            log.info("Recovery marked interrupted summary jobId={} as FAILED for interviewId={}", jobId, interviewId);
             return;
         }
 

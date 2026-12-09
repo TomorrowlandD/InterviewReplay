@@ -2,6 +2,7 @@ package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.JobStatus;
+import com.interviewreplay.common.JobType;
 import com.interviewreplay.config.AnalysisMqProperties;
 import com.interviewreplay.entity.AnalysisJob;
 import java.time.LocalDateTime;
@@ -92,7 +93,8 @@ public class AnalysisJobMqCompensator {
     private void markSendExhausted(AnalysisJob job, LocalDateTime now) {
         Long jobId = job.getId();
         Long interviewId = job.getInterviewId();
-        AnalysisStatus failedStatus = AnalysisDispatcher.failedStatusFor(job.getJobType());
+        boolean isSummaryJob = job.getJobType() == JobType.GENERATE_SUMMARY;
+        AnalysisStatus failedStatus = isSummaryJob ? null : AnalysisDispatcher.failedStatusFor(job.getJobType());
         transactionTemplate.executeWithoutResult(status -> {
             if (store.isInterviewDeleted(interviewId)) {
                 store.markJobCancelled(jobId, now);
@@ -100,7 +102,11 @@ public class AnalysisJobMqCompensator {
             }
             boolean marked = store.markJobMqSendFailed(jobId, SEND_EXHAUSTED_MESSAGE, now);
             if (marked) {
-                store.markInterviewFailedIfLatestJob(interviewId, jobId, failedStatus, SEND_EXHAUSTED_MESSAGE);
+                if (isSummaryJob) {
+                    store.markSummaryFailedIfActiveJob(interviewId, jobId, SEND_EXHAUSTED_MESSAGE);
+                } else {
+                    store.markInterviewFailedIfLatestJob(interviewId, jobId, failedStatus, SEND_EXHAUSTED_MESSAGE);
+                }
             }
         });
         log.error("ALERT: RocketMQ send retries exhausted for jobId={}, interviewId={}, jobType={}; marked FAILED",
