@@ -5,6 +5,8 @@ import type {
   AudioUrlResponse,
   CreateInterviewPayload,
   CreateQaPayload,
+  GenerateSummaryPayload,
+  GenerateSummaryResponse,
   InterviewDetail,
   InterviewSummary,
   JobDispatchResponse,
@@ -17,9 +19,11 @@ import type {
   QaListResponse,
   SignPartsPayload,
   SignPartsResponse,
+  SmartSummaryView,
   TranscriptResponse,
   UpdateInterviewPayload,
   UpdateQaPayload,
+  UpdateSummaryPayload,
   UpdateTranscriptPayload,
   UpdateTranscriptResponse,
 } from '@/types/interview'
@@ -215,5 +219,29 @@ export const interviewApi = {
   exportMarkdown(id: number, filename = `interview-${id}.md`): Promise<void> {
     if (isDemoMode()) return mockApi.exportMarkdown(id)
     return downloadBlob(`/api/v1/interviews/${id}/export/markdown`, filename)
+  },
+
+  getSummary(id: number): Promise<SmartSummaryView> {
+    if (isDemoMode()) return mockApi.getSummary(id)
+    return requestJson(`/api/v1/interviews/${id}/summary`, { method: 'GET' })
+  },
+
+  generateSummary(
+    id: number,
+    payload: GenerateSummaryPayload = {}
+  ): Promise<GenerateSummaryResponse> {
+    if (isDemoMode()) return mockApi.generateSummary(id, payload)
+    return requestJson(`/api/v1/interviews/${id}/summary/generate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  updateSummary(id: number, payload: UpdateSummaryPayload): Promise<SmartSummaryView> {
+    if (isDemoMode()) return mockApi.updateSummary(id, payload)
+    return requestJson(`/api/v1/interviews/${id}/summary`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    })
   },
 }
