@@ -58,6 +58,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -67,6 +68,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
  * optimistic-lock manual editing, Markdown export, and physical cleanup.
  */
 @SpringBootTest
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @EnabledIf("isLocalInfraReachable")
 @TestPropertySource(properties = {
         "spring.sql.init.mode=always",
@@ -77,8 +79,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
         "analysis.rate-limit.egress.llm-capacity=20",
         "analysis.rate-limit.egress.llm-refill-tokens-per-second=20.0",
         "analysis.retry.enabled=false",
-        "analysis.mq.stage1-topic=interview-analysis-stage1-topic",
-        "analysis.mq.stage2-topic=interview-analysis-stage2-topic",
+        "analysis.mq.stage1-topic=interview-summary-it-stage1-topic",
+        "analysis.mq.stage2-topic=interview-summary-it-stage2-topic",
         "analysis.mq.stage1-consumer-group=interview-summary-it-stage1-group",
         "analysis.mq.stage2-consumer-group=interview-summary-it-stage2-group",
         "analysis.mq.stage2-consume-thread-min=4",
