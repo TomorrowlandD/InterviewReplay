@@ -885,13 +885,29 @@ public class MyBatisPipelineStore implements PipelineStore {
     }
 
     @Override
+    public void ensureSummaryRowExists(Long interviewId) {
+        if (interviewSummaryMapper != null) {
+            interviewSummaryMapper.insertIgnoreDefault(interviewId);
+        }
+    }
+
+    @Override
     public InterviewSummary lockOrInitSummary(Long interviewId) {
         if (interviewSummaryMapper == null) {
             throw new IllegalStateException("InterviewSummaryMapper is not configured");
         }
+        // Locking read (FOR UPDATE) guarantees latest committed row under InnoDB REPEATABLE READ.
+        // If caller did not pre-initialize via ensureSummaryRowExists, fall back to insertIgnoreDefault.
+        InterviewSummary locked = interviewSummaryMapper.selectOne(new LambdaQueryWrapper<InterviewSummary>()
+                .eq(InterviewSummary::getInterviewId, interviewId)
+                .last("FOR UPDATE"));
+        if (locked != null) {
+            return locked;
+        }
         interviewSummaryMapper.insertIgnoreDefault(interviewId);
-        Long id = interviewSummaryMapper.lockRowByInterviewId(interviewId);
-        return id == null ? null : interviewSummaryMapper.selectById(id);
+        return interviewSummaryMapper.selectOne(new LambdaQueryWrapper<InterviewSummary>()
+                .eq(InterviewSummary::getInterviewId, interviewId)
+                .last("FOR UPDATE"));
     }
 
     @Override

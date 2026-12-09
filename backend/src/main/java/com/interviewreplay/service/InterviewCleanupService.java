@@ -10,16 +10,19 @@ import com.interviewreplay.common.JobStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.InterviewSummary;
 import com.interviewreplay.entity.TranscriptSegment;
 import com.interviewreplay.integration.storage.AudioStorageService;
 import com.interviewreplay.mapper.AnalysisJobMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
+import com.interviewreplay.mapper.InterviewSummaryMapper;
 import com.interviewreplay.mapper.TranscriptSegmentMapper;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +34,7 @@ public class InterviewCleanupService {
     private final AnalysisJobMapper analysisJobMapper;
     private final TranscriptSegmentMapper transcriptSegmentMapper;
     private final InterviewQaMapper interviewQaMapper;
+    private final InterviewSummaryMapper interviewSummaryMapper;
     private final AudioStorageService audioStorageService;
 
     public InterviewCleanupService(
@@ -39,10 +43,23 @@ public class InterviewCleanupService {
             TranscriptSegmentMapper transcriptSegmentMapper,
             InterviewQaMapper interviewQaMapper,
             AudioStorageService audioStorageService) {
+        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper,
+                interviewQaMapper, null, audioStorageService);
+    }
+
+    @Autowired
+    public InterviewCleanupService(
+            InterviewRecordMapper interviewRecordMapper,
+            AnalysisJobMapper analysisJobMapper,
+            TranscriptSegmentMapper transcriptSegmentMapper,
+            InterviewQaMapper interviewQaMapper,
+            InterviewSummaryMapper interviewSummaryMapper,
+            AudioStorageService audioStorageService) {
         this.interviewRecordMapper = interviewRecordMapper;
         this.analysisJobMapper = analysisJobMapper;
         this.transcriptSegmentMapper = transcriptSegmentMapper;
         this.interviewQaMapper = interviewQaMapper;
+        this.interviewSummaryMapper = interviewSummaryMapper;
         this.audioStorageService = audioStorageService;
     }
 
@@ -101,6 +118,11 @@ public class InterviewCleanupService {
             interviewQaMapper.delete(
                     Wrappers.<InterviewQa>lambdaQuery()
                             .eq(InterviewQa::getInterviewId, interviewId));
+            if (interviewSummaryMapper != null) {
+                interviewSummaryMapper.delete(
+                        Wrappers.<InterviewSummary>lambdaQuery()
+                                .eq(InterviewSummary::getInterviewId, interviewId));
+            }
 
             deleteOssObjectIfPresent(record.getOriginalAudioKey());
             deleteOssObjectIfPresent(record.getNormalizedAudioKey());

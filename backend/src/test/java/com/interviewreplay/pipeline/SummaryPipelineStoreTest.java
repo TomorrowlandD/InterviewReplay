@@ -116,15 +116,12 @@ class SummaryPipelineStoreTest {
         expected.setId(99L);
         expected.setInterviewId(7L);
         expected.setStatus(SummaryStatus.NOT_GENERATED);
-        when(interviewSummaryMapper.lockRowByInterviewId(7L)).thenReturn(99L);
-        when(interviewSummaryMapper.selectById(99L)).thenReturn(expected);
+        when(interviewSummaryMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null, expected);
 
         InterviewSummary locked = store.lockOrInitSummary(7L);
 
         assertThat(locked).isSameAs(expected);
         verify(interviewSummaryMapper).insertIgnoreDefault(7L);
-        verify(interviewSummaryMapper).lockRowByInterviewId(7L);
-        verify(interviewSummaryMapper).selectById(99L);
     }
 
     @Test

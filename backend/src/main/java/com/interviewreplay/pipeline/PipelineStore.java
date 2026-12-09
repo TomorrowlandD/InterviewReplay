@@ -271,8 +271,16 @@ public interface PipelineStore {
     }
 
     /**
-     * Idempotently initializes the interview_summary row if absent and locks it FOR UPDATE
-     * within the caller's active transaction.
+     * Idempotently ensures the interview_summary row exists (intended to run in autocommit / outside
+     * the FOR UPDATE transaction to avoid InnoDB INSERT IGNORE S-lock -> X-lock upgrade deadlocks).
+     */
+    default void ensureSummaryRowExists(Long interviewId) {
+        // no-op by default for in-memory stores
+    }
+
+    /**
+     * Locks the interview_summary row FOR UPDATE within the caller's active transaction
+     * (creating it first if absent).
      */
     default InterviewSummary lockOrInitSummary(Long interviewId) {
         throw new UnsupportedOperationException("lockOrInitSummary not implemented");

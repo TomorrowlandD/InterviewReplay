@@ -234,7 +234,7 @@ public class SummaryExecutor {
         }
     }
 
-    static SummaryContent validateAndBuildContent(
+    public static SummaryContent validateAndBuildContent(
             SummaryGenerateResult result,
             Map<Integer, TranscriptSegment> segmentBySeqId,
             Map<Integer, Long> effectiveEndMsBySeqId) {
