@@ -312,7 +312,7 @@ async function fetchList(silent = false) {
   } catch (err) {
     loadError.value =
       err instanceof Error
-        ? `无法连接后端服务（${err.message}）。请确认后端已运行在 127.0.0.1:8080，或切换 Demo 模式体验。`
+        ? `无法连接后端服务（${err.message}）。请确认后端服务已正常启动，或切换 Demo 模式体验。`
         : '加载面试列表失败'
   } finally {
     if (!silent) loading.value = false
