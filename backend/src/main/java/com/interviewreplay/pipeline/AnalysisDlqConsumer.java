@@ -70,6 +70,8 @@ public class AnalysisDlqConsumer {
                 case TRANSCODING, TRANSCRIBING -> AnalysisStatus.TRANSCRIBE_FAILED;
                 case PROOFREADING -> AnalysisStatus.PROOFREAD_FAILED;
                 case EXTRACTING -> AnalysisStatus.EXTRACT_FAILED;
+                case SUMMARIZING -> throw new IllegalStateException(
+                        "SUMMARIZING does not map to InterviewRecord.analysisStatus");
             };
         }
         if (jobType != null) {

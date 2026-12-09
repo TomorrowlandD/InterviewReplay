@@ -224,7 +224,7 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
     public String resolveTopic(JobType jobType) {
         return switch (jobType) {
             case TRANSCRIBE_AND_PROOFREAD, PROOFREAD_ONLY -> mqProperties.getStage1Topic();
-            case EXTRACT_QA -> mqProperties.getStage2Topic();
+            case EXTRACT_QA, GENERATE_SUMMARY -> mqProperties.getStage2Topic();
         };
     }
 }

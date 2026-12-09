@@ -21,6 +21,8 @@ public interface AnalysisDispatcher {
             case TRANSCRIBE_AND_PROOFREAD -> AnalysisStatus.TRANSCRIBE_FAILED;
             case PROOFREAD_ONLY -> AnalysisStatus.PROOFREAD_FAILED;
             case EXTRACT_QA -> AnalysisStatus.EXTRACT_FAILED;
+            case GENERATE_SUMMARY -> throw new IllegalStateException(
+                    "GENERATE_SUMMARY does not map to InterviewRecord.analysisStatus");
         };
     }
 }

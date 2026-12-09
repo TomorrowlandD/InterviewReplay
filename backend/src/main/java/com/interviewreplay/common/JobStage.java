@@ -4,5 +4,6 @@ public enum JobStage {
     TRANSCODING,
     TRANSCRIBING,
     PROOFREADING,
-    EXTRACTING
+    EXTRACTING,
+    SUMMARIZING
 }

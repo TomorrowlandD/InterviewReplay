@@ -4,11 +4,15 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
+import com.interviewreplay.common.JobType;
 import com.interviewreplay.common.MqSendStatus;
+import com.interviewreplay.common.SummaryStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.InterviewSummary;
 import com.interviewreplay.entity.TranscriptSegment;
+import com.interviewreplay.entity.dto.SummaryContent;
 import com.interviewreplay.integration.llm.TranscriptPatch;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -31,11 +35,13 @@ final class InMemoryPipelineStore implements PipelineStore {
     private final AtomicLong jobIdSeq = new AtomicLong(1);
     private final AtomicLong segmentIdSeq = new AtomicLong(1);
     private final AtomicLong qaIdSeq = new AtomicLong(1);
+    private final AtomicLong summaryIdSeq = new AtomicLong(1);
 
     private final Map<Long, InterviewRecord> interviews = new ConcurrentHashMap<>();
     private final Map<Long, AnalysisJob> jobs = new ConcurrentHashMap<>();
     private final Map<Long, List<TranscriptSegment>> segmentsByInterview = new ConcurrentHashMap<>();
     private final Map<Long, List<InterviewQa>> qasByInterview = new ConcurrentHashMap<>();
+    private final Map<Long, InterviewSummary> summariesByInterview = new ConcurrentHashMap<>();
 
     synchronized InterviewRecord saveInterview(InterviewRecord record) {
         if (record.getId() == null) {
@@ -282,6 +288,7 @@ final class InMemoryPipelineStore implements PipelineStore {
     public synchronized AnalysisJob findLatestJob(Long interviewId) {
         return jobs.values().stream()
                 .filter(j -> interviewId.equals(j.getInterviewId()))
+                .filter(j -> j.getJobType() == null || j.getJobType().isMainPipeline())
                 .max(Comparator.comparing(AnalysisJob::getId))
                 .orElse(null);
     }
@@ -851,6 +858,128 @@ final class InMemoryPipelineStore implements PipelineStore {
         record.setQaManuallyModified(false);
         seedQas(interviewId, newQas);
         return markJobSucceeded(jobId, expectedVersion, promptTokens, completionTokens, finishedAt);
+    }
+
+    @Override
+    public synchronized InterviewSummary findSummaryByInterviewId(Long interviewId) {
+        return summariesByInterview.get(interviewId);
+    }
+
+    @Override
+    public synchronized InterviewSummary lockOrInitSummary(Long interviewId) {
+        return summariesByInterview.computeIfAbsent(interviewId, id -> {
+            InterviewSummary s = new InterviewSummary();
+            s.setId(summaryIdSeq.getAndIncrement());
+            s.setInterviewId(id);
+            s.setStatus(SummaryStatus.NOT_GENERATED);
+            s.setManuallyModified(false);
+            s.setSummaryVersion(0);
+            s.setCreatedAt(LocalDateTime.now());
+            s.setUpdatedAt(LocalDateTime.now());
+            return s;
+        });
+    }
+
+    @Override
+    public synchronized boolean beginSummaryGeneration(Long interviewId, Long jobId) {
+        InterviewSummary summary = summariesByInterview.get(interviewId);
+        if (summary == null) {
+            return false;
+        }
+        summary.setStatus(SummaryStatus.GENERATING);
+        summary.setActiveJobId(jobId);
+        summary.setLastErrorMessage(null);
+        summary.setUpdatedAt(LocalDateTime.now());
+        return true;
+    }
+
+    @Override
+    public synchronized boolean atomicallyReplaceSummaryIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedJobVersion,
+            int baseSummaryVersion,
+            int inputTranscriptVersion,
+            String promptVersion,
+            SummaryContent content,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
+        InterviewRecord record = interviews.get(interviewId);
+        if (record == null || Boolean.TRUE.equals(record.getDeleted())
+                || !matchesJobOwnership(jobId, expectedJobVersion)) {
+            return false;
+        }
+        InterviewSummary summary = summariesByInterview.get(interviewId);
+        if (summary == null
+                || !jobId.equals(summary.getActiveJobId())
+                || summary.getSummaryVersion() == null
+                || summary.getSummaryVersion() != baseSummaryVersion) {
+            return false;
+        }
+        if (!markJobSucceeded(jobId, expectedJobVersion, promptTokens, completionTokens, finishedAt)) {
+            return false;
+        }
+        LocalDateTime ts = finishedAt != null ? finishedAt : LocalDateTime.now();
+        summary.setStatus(SummaryStatus.READY);
+        summary.setContentJson(content);
+        summary.setSourceTranscriptVersion(inputTranscriptVersion);
+        summary.setPromptVersion(promptVersion);
+        summary.setManuallyModified(false);
+        summary.setSummaryVersion(baseSummaryVersion + 1);
+        summary.setActiveJobId(null);
+        summary.setLastErrorMessage(null);
+        summary.setGeneratedAt(ts);
+        summary.setUpdatedAt(ts);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markSummaryFailedIfActiveJob(Long interviewId, Long jobId, String errorMessage) {
+        InterviewSummary summary = summariesByInterview.get(interviewId);
+        if (summary == null || jobId == null || !jobId.equals(summary.getActiveJobId())) {
+            return false;
+        }
+        summary.setStatus(SummaryStatus.FAILED);
+        summary.setActiveJobId(null);
+        summary.setLastErrorMessage(errorMessage);
+        summary.setUpdatedAt(LocalDateTime.now());
+        return true;
+    }
+
+    @Override
+    public synchronized boolean abortSummaryGenerationIfActiveJob(
+            Long interviewId,
+            Long jobId,
+            SummaryStatus restoreStatus) {
+        InterviewSummary summary = summariesByInterview.get(interviewId);
+        if (summary == null || jobId == null || !jobId.equals(summary.getActiveJobId())) {
+            return false;
+        }
+        summary.setStatus(restoreStatus != null ? restoreStatus : SummaryStatus.NOT_GENERATED);
+        summary.setActiveJobId(null);
+        summary.setLastErrorMessage(null);
+        summary.setUpdatedAt(LocalDateTime.now());
+        return true;
+    }
+
+    @Override
+    public synchronized boolean updateSummaryManualEdit(
+            Long interviewId,
+            int expectedSummaryVersion,
+            SummaryContent updatedContent) {
+        InterviewSummary summary = summariesByInterview.get(interviewId);
+        if (summary == null
+                || summary.getStatus() == SummaryStatus.GENERATING
+                || summary.getSummaryVersion() == null
+                || summary.getSummaryVersion() != expectedSummaryVersion) {
+            return false;
+        }
+        summary.setContentJson(updatedContent);
+        summary.setManuallyModified(true);
+        summary.setSummaryVersion(expectedSummaryVersion + 1);
+        summary.setUpdatedAt(LocalDateTime.now());
+        return true;
     }
 
     private boolean matchesJobOwnership(Long jobId, Integer expectedVersion) {

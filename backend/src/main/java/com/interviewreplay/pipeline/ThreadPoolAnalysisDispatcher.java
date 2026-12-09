@@ -215,6 +215,8 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
             case TRANSCRIBE_AND_PROOFREAD -> stageOneExecutor.executeTranscribeAndProofread(jobId);
             case PROOFREAD_ONLY -> stageOneExecutor.executeProofreadOnly(jobId);
             case EXTRACT_QA -> stageTwoExecutor.executeExtractQa(jobId);
+            case GENERATE_SUMMARY -> throw new UnsupportedOperationException(
+                    "SummaryExecutor not wired yet");
         }
     }
 
@@ -237,10 +239,6 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
     }
 
     static AnalysisStatus failedStatusFor(JobType jobType) {
-        return switch (jobType) {
-            case TRANSCRIBE_AND_PROOFREAD -> AnalysisStatus.TRANSCRIBE_FAILED;
-            case PROOFREAD_ONLY -> AnalysisStatus.PROOFREAD_FAILED;
-            case EXTRACT_QA -> AnalysisStatus.EXTRACT_FAILED;
-        };
+        return AnalysisDispatcher.failedStatusFor(jobType);
     }
 }

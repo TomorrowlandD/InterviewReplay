@@ -6,25 +6,37 @@ import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.EditSource;
 import com.interviewreplay.common.JobStage;
 import com.interviewreplay.common.JobStatus;
+import com.interviewreplay.common.JobType;
 import com.interviewreplay.common.MqSendStatus;
+import com.interviewreplay.common.SummaryStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.InterviewSummary;
 import com.interviewreplay.entity.TranscriptSegment;
+import com.interviewreplay.entity.dto.SummaryContent;
 import com.interviewreplay.integration.llm.TranscriptPatch;
 import com.interviewreplay.mapper.AnalysisJobMapper;
 import com.interviewreplay.mapper.InterviewQaMapper;
 import com.interviewreplay.mapper.InterviewRecordMapper;
+import com.interviewreplay.mapper.InterviewSummaryMapper;
 import com.interviewreplay.mapper.TranscriptSegmentMapper;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class MyBatisPipelineStore implements PipelineStore {
 
     private static final int MAX_ERROR_LENGTH = 1024;
+    private static final String JACKSON_TYPE_HANDLER_MAPPING =
+            "typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler";
     private static final List<JobStatus> INCOMPLETE_STATUSES = List.of(JobStatus.QUEUED, JobStatus.RUNNING);
+    private static final List<JobType> MAIN_PIPELINE_JOB_TYPES = List.of(
+            JobType.TRANSCRIBE_AND_PROOFREAD,
+            JobType.PROOFREAD_ONLY,
+            JobType.EXTRACT_QA);
     private static final List<AnalysisStatus> IN_PROGRESS_INTERVIEW_STATUSES = List.of(
             AnalysisStatus.TRANSCODING,
             AnalysisStatus.TRANSCRIBING,
@@ -40,16 +52,28 @@ public class MyBatisPipelineStore implements PipelineStore {
     private final AnalysisJobMapper analysisJobMapper;
     private final TranscriptSegmentMapper transcriptSegmentMapper;
     private final InterviewQaMapper interviewQaMapper;
+    private final InterviewSummaryMapper interviewSummaryMapper;
 
     public MyBatisPipelineStore(
             InterviewRecordMapper interviewRecordMapper,
             AnalysisJobMapper analysisJobMapper,
             TranscriptSegmentMapper transcriptSegmentMapper,
             InterviewQaMapper interviewQaMapper) {
+        this(interviewRecordMapper, analysisJobMapper, transcriptSegmentMapper, interviewQaMapper, null);
+    }
+
+    @Autowired
+    public MyBatisPipelineStore(
+            InterviewRecordMapper interviewRecordMapper,
+            AnalysisJobMapper analysisJobMapper,
+            TranscriptSegmentMapper transcriptSegmentMapper,
+            InterviewQaMapper interviewQaMapper,
+            InterviewSummaryMapper interviewSummaryMapper) {
         this.interviewRecordMapper = interviewRecordMapper;
         this.analysisJobMapper = analysisJobMapper;
         this.transcriptSegmentMapper = transcriptSegmentMapper;
         this.interviewQaMapper = interviewQaMapper;
+        this.interviewSummaryMapper = interviewSummaryMapper;
     }
 
     @Override
@@ -201,6 +225,7 @@ public class MyBatisPipelineStore implements PipelineStore {
     public AnalysisJob findLatestJob(Long interviewId) {
         return analysisJobMapper.selectOne(new LambdaQueryWrapper<AnalysisJob>()
                 .eq(AnalysisJob::getInterviewId, interviewId)
+                .in(AnalysisJob::getJobType, MAIN_PIPELINE_JOB_TYPES)
                 .orderByDesc(AnalysisJob::getCreatedAt)
                 .orderByDesc(AnalysisJob::getId)
                 .last("LIMIT 1"));
@@ -848,6 +873,125 @@ public class MyBatisPipelineStore implements PipelineStore {
             interviewQaMapper.insert(qa);
         }
         return true;
+    }
+
+    @Override
+    public InterviewSummary findSummaryByInterviewId(Long interviewId) {
+        if (interviewSummaryMapper == null) {
+            return null;
+        }
+        return interviewSummaryMapper.selectOne(new LambdaQueryWrapper<InterviewSummary>()
+                .eq(InterviewSummary::getInterviewId, interviewId));
+    }
+
+    @Override
+    public InterviewSummary lockOrInitSummary(Long interviewId) {
+        if (interviewSummaryMapper == null) {
+            throw new IllegalStateException("InterviewSummaryMapper is not configured");
+        }
+        interviewSummaryMapper.insertIgnoreDefault(interviewId);
+        Long id = interviewSummaryMapper.lockRowByInterviewId(interviewId);
+        return id == null ? null : interviewSummaryMapper.selectById(id);
+    }
+
+    @Override
+    public boolean beginSummaryGeneration(Long interviewId, Long jobId) {
+        if (interviewSummaryMapper == null) {
+            return false;
+        }
+        return interviewSummaryMapper.update(null, new LambdaUpdateWrapper<InterviewSummary>()
+                .eq(InterviewSummary::getInterviewId, interviewId)
+                .set(InterviewSummary::getStatus, SummaryStatus.GENERATING)
+                .set(InterviewSummary::getActiveJobId, jobId)
+                .set(InterviewSummary::getLastErrorMessage, null)) == 1;
+    }
+
+    @Override
+    public boolean atomicallyReplaceSummaryIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedJobVersion,
+            int baseSummaryVersion,
+            int inputTranscriptVersion,
+            String promptVersion,
+            SummaryContent content,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
+        if (interviewSummaryMapper == null) {
+            return false;
+        }
+        if (isInterviewDeleted(interviewId)) {
+            return false;
+        }
+        if (expectedJobVersion == null && isJobCancelled(jobId)) {
+            return false;
+        }
+        if (!markJobSucceeded(jobId, expectedJobVersion, promptTokens, completionTokens, finishedAt)) {
+            return false;
+        }
+        LocalDateTime ts = finishedAt != null ? finishedAt : LocalDateTime.now();
+        int updated = interviewSummaryMapper.update(null, new LambdaUpdateWrapper<InterviewSummary>()
+                .eq(InterviewSummary::getInterviewId, interviewId)
+                .eq(InterviewSummary::getActiveJobId, jobId)
+                .eq(InterviewSummary::getSummaryVersion, baseSummaryVersion)
+                .set(InterviewSummary::getStatus, SummaryStatus.READY)
+                .set(InterviewSummary::getContentJson, content, JACKSON_TYPE_HANDLER_MAPPING)
+                .set(InterviewSummary::getSourceTranscriptVersion, inputTranscriptVersion)
+                .set(InterviewSummary::getPromptVersion, promptVersion)
+                .set(InterviewSummary::getManuallyModified, false)
+                .setSql("summary_version = summary_version + 1")
+                .set(InterviewSummary::getActiveJobId, null)
+                .set(InterviewSummary::getLastErrorMessage, null)
+                .set(InterviewSummary::getGeneratedAt, ts));
+        return updated == 1;
+    }
+
+    @Override
+    public boolean markSummaryFailedIfActiveJob(Long interviewId, Long jobId, String errorMessage) {
+        if (interviewSummaryMapper == null || interviewId == null || jobId == null) {
+            return false;
+        }
+        return interviewSummaryMapper.update(null, new LambdaUpdateWrapper<InterviewSummary>()
+                .eq(InterviewSummary::getInterviewId, interviewId)
+                .eq(InterviewSummary::getActiveJobId, jobId)
+                .set(InterviewSummary::getStatus, SummaryStatus.FAILED)
+                .set(InterviewSummary::getActiveJobId, null)
+                .set(InterviewSummary::getLastErrorMessage, truncate(errorMessage))) == 1;
+    }
+
+    @Override
+    public boolean abortSummaryGenerationIfActiveJob(
+            Long interviewId,
+            Long jobId,
+            SummaryStatus restoreStatus) {
+        if (interviewSummaryMapper == null || interviewId == null || jobId == null) {
+            return false;
+        }
+        SummaryStatus target = restoreStatus != null ? restoreStatus : SummaryStatus.NOT_GENERATED;
+        return interviewSummaryMapper.update(null, new LambdaUpdateWrapper<InterviewSummary>()
+                .eq(InterviewSummary::getInterviewId, interviewId)
+                .eq(InterviewSummary::getActiveJobId, jobId)
+                .set(InterviewSummary::getStatus, target)
+                .set(InterviewSummary::getActiveJobId, null)
+                .set(InterviewSummary::getLastErrorMessage, null)) == 1;
+    }
+
+    @Override
+    public boolean updateSummaryManualEdit(
+            Long interviewId,
+            int expectedSummaryVersion,
+            SummaryContent updatedContent) {
+        if (interviewSummaryMapper == null) {
+            return false;
+        }
+        return interviewSummaryMapper.update(null, new LambdaUpdateWrapper<InterviewSummary>()
+                .eq(InterviewSummary::getInterviewId, interviewId)
+                .ne(InterviewSummary::getStatus, SummaryStatus.GENERATING)
+                .eq(InterviewSummary::getSummaryVersion, expectedSummaryVersion)
+                .set(InterviewSummary::getContentJson, updatedContent, JACKSON_TYPE_HANDLER_MAPPING)
+                .set(InterviewSummary::getManuallyModified, true)
+                .setSql("summary_version = summary_version + 1")) == 1;
     }
 
     private boolean isJobCancelled(Long jobId) {
