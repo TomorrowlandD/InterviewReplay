@@ -1,0 +1,45 @@
+# Git & IDE
+.git
+.gitignore
+.gitattributes
+.github
+.idea
+.vscode
+*.iml
+.DS_Store
+Thumbs.db
+
+# Secrets & environment files (NEVER include in build context)
+.env
+.env.*
+!.env.example
+
+# Non-build documentation, notes, benchmarks, spike & static assets
+docs/
+notes/
+benchmarks/
+spike/
+assets/
+deploy/
+docker/
+docker-compose.yml
+AGENTS.md
+README.md
+LICENSE
+
+# Build outputs & caches
+backend/target/
+backend/build/
+backend/.gradle/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+tmp/
+*.tmp
+*.log
+*.jar
+*.war
+__pycache__/
+*.py[cod]
+.venv/
+venv/
