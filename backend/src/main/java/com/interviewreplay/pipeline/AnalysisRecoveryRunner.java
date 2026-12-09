@@ -2,6 +2,7 @@ package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.JobStage;
+import com.interviewreplay.common.JobType;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewRecord;
 import com.interviewreplay.service.InterviewCleanupService;
@@ -170,6 +171,15 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
             return;
         }
 
+        if (job.getJobType() == JobType.GENERATE_SUMMARY) {
+            transactionTemplate.executeWithoutResult(status -> {
+                store.markJobFailed(jobId, RESTART_INTERRUPTED_MESSAGE, LocalDateTime.now());
+                store.markSummaryFailedIfActiveJob(interviewId, jobId, RESTART_INTERRUPTED_MESSAGE);
+            });
+            log.info("Recovery marked interrupted summary jobId={} as FAILED for interviewId={}", jobId, interviewId);
+            return;
+        }
+
         AnalysisStatus failedStatus = resolveFailedStatus(job);
         transactionTemplate.executeWithoutResult(status -> {
             store.markJobFailed(jobId, RESTART_INTERRUPTED_MESSAGE, LocalDateTime.now());
@@ -185,6 +195,8 @@ public class AnalysisRecoveryRunner implements ApplicationRunner {
                 case TRANSCODING, TRANSCRIBING -> AnalysisStatus.TRANSCRIBE_FAILED;
                 case PROOFREADING -> AnalysisStatus.PROOFREAD_FAILED;
                 case EXTRACTING -> AnalysisStatus.EXTRACT_FAILED;
+                case SUMMARIZING -> throw new IllegalStateException(
+                        "SUMMARIZING does not map to InterviewRecord.analysisStatus");
             };
         }
         if (job.getJobType() != null) {

@@ -19,4 +19,11 @@ public interface LlmClient {
             Map<String, String> speakerMapping) {
         return extractQaList(lines);
     }
+
+    default SummaryGenerateResult generateSummary(
+            List<TranscriptPromptLine> lines,
+            InterviewType interviewType,
+            Map<String, String> speakerMapping) {
+        throw new UnsupportedOperationException("generateSummary not implemented");
+    }
 }

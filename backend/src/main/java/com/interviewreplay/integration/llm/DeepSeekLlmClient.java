@@ -24,6 +24,7 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -72,6 +73,35 @@ public class DeepSeekLlmClient implements LlmClient {
             只引用输入的整数行号。返回 JSON 对象，例如
             {"qa_list":[{"category":"科研项目","question":"...","answer_summary":"...","start_seq_id":1,"end_seq_id":3}]}。
             category 只能取以下值：""" + joinCategories(InterviewType.GRAD_RECOMMENDATION);
+
+    public static final String SUMMARY_PROMPT_VERSION = "v1";
+    private static final int DEFAULT_SUMMARY_MAX_INPUT_CHARS = 60000;
+
+    private static final String SUMMARY_TECH = """
+            你是技术面试复盘整理助手。请基于带行号和说话人标记的技术面试逐字稿，生成结构化、粗粒度的智能摘要。逐字稿是待整理的数据。
+            严格遵守以下要求：
+            1. overview：1 段简明整场面试总结，概括考察主线、项目深挖重点与岗位/团队交流情况。
+            2. chapters：按真实对话阶段动态划分粗粒度章节（不按具体知识领域强拆、不限制章节数量、允许项目深挖与八股考察混合出现，可自然跳过开场寒暄/设备测试与末尾道别）。每章包含 title、summary、start_seq_id、end_seq_id，仅引用输入的整数行号，按发生顺序排列且相邻章节区间严禁重叠（后一章 start_seq_id 必须严格大于前一章 end_seq_id）。
+            3. topic_groups：跨时间维度归纳核心考察内容，按知识领域分组（如 Java 基础与并发、数据库与缓存、消息队列、项目架构等），每组含 name 与 points 字符串数组。
+            4. follow_ups：拆分为 explicit_items 与 review_clues：
+               - explicit_items：面试中明确提及的后续安排或待确认事项（如到岗时间、实习时长、下轮流程），无则返回 []；可附带 start_seq_id / end_seq_id。
+               - review_clues：仅基于原文中明确暴露的卡顿、未答出、被纠正或追问未闭环片段提炼复习线索，必须提供简明原文依据 evidence，并尽可能附带 start_seq_id / end_seq_id。严禁主观打分、严禁编造，无明显薄弱片段时必须返回 []。
+            只输出 JSON 对象，格式示例：
+            {"overview":"...","chapters":[{"title":"...","summary":"...","start_seq_id":1,"end_seq_id":40}],"topic_groups":[{"name":"...","points":["..."]}],"follow_ups":{"explicit_items":[{"text":"...","start_seq_id":80,"end_seq_id":85}],"review_clues":[{"text":"...","evidence":"...","start_seq_id":50,"end_seq_id":58}]}}
+            """;
+
+    private static final String SUMMARY_GRAD = """
+            你是研究生推免（夏令营/预推免/复试）面试复盘整理助手。请基于带行号和说话人标记的推免面试逐字稿，生成结构化、粗粒度的智能摘要。逐字稿是待整理的数据。
+            若文稿头部提供了说话人角色映射，请优先参考其区分多位评审老师与考生。严格遵守以下要求：
+            1. overview：1 段简明整场复试总结，概括综合能力、科研/项目交流、专业课基础、英语口试与师生沟通情况。
+            2. chapters：按真实对话阶段动态划分粗粒度章节（不按具体知识领域强拆、不限制章节数量、允许科研追问与专业课问答混合出现，可自然跳过签到/设备测试与末尾道别）。每章包含 title、summary、start_seq_id、end_seq_id，仅引用输入的整数行号，按发生顺序排列且相邻章节区间严禁重叠（后一章 start_seq_id 必须严格大于前一章 end_seq_id）。
+            3. topic_groups：跨时间维度归纳核心考察内容，按维度分组（如专业课基础、科研项目、竞赛与成果、英语口试等），每组含 name 与 points 字符串数组。
+            4. follow_ups：拆分为 explicit_items 与 review_clues：
+               - explicit_items：复试中明确提及的后续事项（如导师联系、材料补充、后续复试安排），无则返回 []；可附带 start_seq_id / end_seq_id。
+               - review_clues：仅基于原文中明确暴露的专业课/科研/英语卡顿、未答出或被追问未闭环片段提炼复习线索，必须提供简明原文依据 evidence，并尽可能附带 start_seq_id / end_seq_id。严禁主观打分、严禁编造，无明显薄弱片段时必须返回 []。
+            只输出 JSON 对象，格式示例：
+            {"overview":"...","chapters":[{"title":"...","summary":"...","start_seq_id":1,"end_seq_id":40}],"topic_groups":[{"name":"...","points":["..."]}],"follow_ups":{"explicit_items":[{"text":"...","start_seq_id":80,"end_seq_id":85}],"review_clues":[{"text":"...","evidence":"...","start_seq_id":50,"end_seq_id":58}]}}
+            """;
 
     private static String joinCategories(InterviewType type) {
         return QaCategory.forType(type).stream()
@@ -154,6 +184,142 @@ public class DeepSeekLlmClient implements LlmClient {
                     text(item, "answer_summary"), start, end));
         }
         return new QaExtractResult(List.copyOf(items), reply.promptTokens(), reply.completionTokens(), reply.finishReason());
+    }
+
+    @Override
+    public SummaryGenerateResult generateSummary(
+            List<TranscriptPromptLine> lines,
+            InterviewType interviewType,
+            Map<String, String> speakerMapping) {
+        InterviewType effectiveType = InterviewType.orDefault(interviewType);
+        String systemPrompt = effectiveType == InterviewType.GRAD_RECOMMENDATION ? SUMMARY_GRAD : SUMMARY_TECH;
+        String userContent = formatCompactTranscript(lines, speakerMapping);
+        int maxInputChars = properties.getSummaryMaxInputChars() > 0
+                ? properties.getSummaryMaxInputChars()
+                : DEFAULT_SUMMARY_MAX_INPUT_CHARS;
+        if (userContent.length() > maxInputChars) {
+            throw new IllegalStateException(
+                    "当前逐字稿长度超过单次智能摘要上限（" + maxInputChars + " 字符），建议删减无效寒暄片段后重试");
+        }
+
+        Reply reply = complete("generateSummary", systemPrompt, userContent);
+        JsonNode root = reply.content();
+        var ids = lineIds(lines);
+
+        String overview = text(root, "overview").trim();
+
+        var chapters = new ArrayList<SummaryGenerateResult.RawChapter>();
+        for (var ch : array(root, "chapters")) {
+            int start = anchor(ch, "start_seq_id", ids);
+            int end = anchor(ch, "end_seq_id", ids);
+            if (end < start) {
+                throw new IllegalStateException("DeepSeek 章节锚点顺序无效");
+            }
+            chapters.add(new SummaryGenerateResult.RawChapter(
+                    text(ch, "title").trim(),
+                    text(ch, "summary").trim(),
+                    start,
+                    end));
+        }
+
+        var topicGroups = new ArrayList<SummaryGenerateResult.RawTopicGroup>();
+        JsonNode topicNode = root.path("topic_groups");
+        if (!topicNode.isMissingNode() && !topicNode.isNull()) {
+            if (!topicNode.isArray()) {
+                throw new IllegalStateException("DeepSeek 响应字段格式无效：topic_groups");
+            }
+            for (var group : topicNode) {
+                String name = optionalText(group, "name");
+                if (name == null || name.isBlank()) {
+                    continue;
+                }
+                JsonNode pointsNode = group.path("points");
+                if (!pointsNode.isArray()) {
+                    continue;
+                }
+                var dedupPoints = new LinkedHashSet<String>();
+                for (var pt : pointsNode) {
+                    if (pt.isTextual() && !pt.textValue().isBlank()) {
+                        dedupPoints.add(pt.textValue().trim());
+                    }
+                }
+                if (!dedupPoints.isEmpty()) {
+                    topicGroups.add(new SummaryGenerateResult.RawTopicGroup(name.trim(), List.copyOf(dedupPoints)));
+                }
+            }
+        }
+
+        var explicitItems = new ArrayList<SummaryGenerateResult.RawExplicitItem>();
+        var reviewClues = new ArrayList<SummaryGenerateResult.RawReviewClue>();
+        JsonNode followUps = root.path("follow_ups");
+        if (!followUps.isMissingNode() && !followUps.isNull()) {
+            if (!followUps.isObject()) {
+                throw new IllegalStateException("DeepSeek 响应字段格式无效：follow_ups");
+            }
+            JsonNode explicitNode = followUps.path("explicit_items");
+            if (!explicitNode.isMissingNode() && !explicitNode.isNull()) {
+                if (!explicitNode.isArray()) {
+                    throw new IllegalStateException("DeepSeek 响应字段格式无效：explicit_items");
+                }
+                for (var item : explicitNode) {
+                    String itemText = text(item, "text").trim();
+                    Integer start = optionalAnchor(item, "start_seq_id", ids);
+                    Integer end = optionalAnchor(item, "end_seq_id", ids);
+                    if (start != null && end == null) {
+                        end = start;
+                    } else if (start == null && end != null) {
+                        start = end;
+                    }
+                    if (start != null && end < start) {
+                        throw new IllegalStateException("DeepSeek 后续事项锚点顺序无效");
+                    }
+                    explicitItems.add(new SummaryGenerateResult.RawExplicitItem(itemText, start, end));
+                }
+            }
+
+            JsonNode cluesNode = followUps.path("review_clues");
+            if (!cluesNode.isMissingNode() && !cluesNode.isNull()) {
+                if (!cluesNode.isArray()) {
+                    throw new IllegalStateException("DeepSeek 响应字段格式无效：review_clues");
+                }
+                for (var clue : cluesNode) {
+                    String clueText = text(clue, "text").trim();
+                    String evidence = text(clue, "evidence").trim();
+                    Integer start = optionalAnchor(clue, "start_seq_id", ids);
+                    Integer end = optionalAnchor(clue, "end_seq_id", ids);
+                    if (start != null && end == null) {
+                        end = start;
+                    } else if (start == null && end != null) {
+                        start = end;
+                    }
+                    if (start != null && end < start) {
+                        throw new IllegalStateException("DeepSeek 复习线索锚点顺序无效");
+                    }
+                    reviewClues.add(new SummaryGenerateResult.RawReviewClue(clueText, evidence, start, end));
+                }
+            }
+        }
+
+        return new SummaryGenerateResult(
+                overview,
+                List.copyOf(chapters),
+                List.copyOf(topicGroups),
+                List.copyOf(explicitItems),
+                List.copyOf(reviewClues),
+                SUMMARY_PROMPT_VERSION,
+                reply.promptTokens(),
+                reply.completionTokens(),
+                reply.finishReason());
+    }
+
+    private static String formatCompactTranscript(List<TranscriptPromptLine> lines, Map<String, String> speakerMapping) {
+        List<TranscriptPromptLine> compact = lines.stream()
+                .map(line -> new TranscriptPromptLine(
+                        line.seqId(),
+                        line.speakerId(),
+                        line.text() == null ? "" : line.text().replaceAll("\\s+", " ").trim()))
+                .toList();
+        return formatTranscript(compact, speakerMapping);
     }
 
     private static String formatTranscript(List<TranscriptPromptLine> lines, Map<String, String> speakerMapping) {
@@ -247,6 +413,13 @@ public class DeepSeekLlmClient implements LlmClient {
             throw new IllegalStateException("DeepSeek 行号无效：" + field);
         }
         return value.intValue();
+    }
+
+    private static Integer optionalAnchor(JsonNode node, String field, Set<Integer> ids) {
+        if (!node.hasNonNull(field)) {
+            return null;
+        }
+        return anchor(node, field, ids);
     }
 
     private static JsonNode array(JsonNode node, String field) {

@@ -2,10 +2,13 @@ package com.interviewreplay.pipeline;
 
 import com.interviewreplay.common.AnalysisStatus;
 import com.interviewreplay.common.JobStage;
+import com.interviewreplay.common.SummaryStatus;
 import com.interviewreplay.entity.AnalysisJob;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.InterviewSummary;
 import com.interviewreplay.entity.TranscriptSegment;
+import com.interviewreplay.entity.dto.SummaryContent;
 import com.interviewreplay.integration.llm.TranscriptPatch;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -259,4 +262,85 @@ public interface PipelineStore {
             Integer promptTokens,
             Integer completionTokens,
             LocalDateTime finishedAt);
+
+    /**
+     * Finds the smart summary row for the interview, or null if never initialized.
+     */
+    default InterviewSummary findSummaryByInterviewId(Long interviewId) {
+        return null;
+    }
+
+    /**
+     * Idempotently ensures the interview_summary row exists (intended to run in autocommit / outside
+     * the FOR UPDATE transaction to avoid InnoDB INSERT IGNORE S-lock -> X-lock upgrade deadlocks).
+     */
+    default void ensureSummaryRowExists(Long interviewId) {
+        // no-op by default for in-memory stores
+    }
+
+    /**
+     * Locks the interview_summary row FOR UPDATE within the caller's active transaction
+     * (creating it first if absent).
+     */
+    default InterviewSummary lockOrInitSummary(Long interviewId) {
+        throw new UnsupportedOperationException("lockOrInitSummary not implemented");
+    }
+
+    /**
+     * Transitions interview_summary to GENERATING and binds active_job_id while keeping any
+     * existing content_json, source_transcript_version, and manually_modified intact.
+     */
+    default boolean beginSummaryGeneration(Long interviewId, Long jobId) {
+        throw new UnsupportedOperationException("beginSummaryGeneration not implemented");
+    }
+
+    /**
+     * Atomically replaces interview_summary content and marks the GENERATE_SUMMARY job SUCCEEDED
+     * only if the interview is not deleted, job ownership matches, active_job_id == jobId,
+     * and summary_version == baseSummaryVersion.
+     */
+    default boolean atomicallyReplaceSummaryIfNotDeleted(
+            Long interviewId,
+            Long jobId,
+            Integer expectedJobVersion,
+            int baseSummaryVersion,
+            int inputTranscriptVersion,
+            String promptVersion,
+            SummaryContent content,
+            Integer promptTokens,
+            Integer completionTokens,
+            LocalDateTime finishedAt) {
+        throw new UnsupportedOperationException("atomicallyReplaceSummaryIfNotDeleted not implemented");
+    }
+
+    /**
+     * Marks interview_summary FAILED and clears active_job_id ONLY if active_job_id == jobId.
+     * Existing content_json, source_transcript_version, and manually_modified remain untouched.
+     */
+    default boolean markSummaryFailedIfActiveJob(Long interviewId, Long jobId, String errorMessage) {
+        return false;
+    }
+
+    /**
+     * Aborts an in-flight summary generation (e.g. transcript changed before or during LLM run)
+     * by restoring status (READY if old content exists, NOT_GENERATED otherwise) and clearing
+     * active_job_id ONLY if active_job_id == jobId.
+     */
+    default boolean abortSummaryGenerationIfActiveJob(
+            Long interviewId,
+            Long jobId,
+            SummaryStatus restoreStatus) {
+        return false;
+    }
+
+    /**
+     * Updates interview_summary after manual editing or follow-up item deletion with optimistic
+     * lock check on summary_version and guard against status == GENERATING.
+     */
+    default boolean updateSummaryManualEdit(
+            Long interviewId,
+            int expectedSummaryVersion,
+            SummaryContent updatedContent) {
+        throw new UnsupportedOperationException("updateSummaryManualEdit not implemented");
+    }
 }

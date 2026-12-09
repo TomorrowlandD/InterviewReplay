@@ -129,6 +129,15 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
         sendAsync(jobId, interviewId, JobType.TRANSCRIBE_AND_PROOFREAD, true);
     }
 
+    @Override
+    public void dispatchSummaryJob(Long jobId, Long interviewId) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "RocketMqAnalysisDispatcher must be invoked outside an active transaction");
+        }
+        sendAsync(jobId, interviewId, JobType.GENERATE_SUMMARY, false);
+    }
+
     private Long dispatchInternal(
             Long interviewId,
             Set<AnalysisStatus> allowedStatuses,
@@ -224,7 +233,7 @@ public class RocketMqAnalysisDispatcher implements AnalysisDispatcher {
     public String resolveTopic(JobType jobType) {
         return switch (jobType) {
             case TRANSCRIBE_AND_PROOFREAD, PROOFREAD_ONLY -> mqProperties.getStage1Topic();
-            case EXTRACT_QA -> mqProperties.getStage2Topic();
+            case EXTRACT_QA, GENERATE_SUMMARY -> mqProperties.getStage2Topic();
         };
     }
 }

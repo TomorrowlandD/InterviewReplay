@@ -15,6 +15,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
@@ -46,6 +47,7 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
     private final Executor analysisTaskExecutor;
     private final StageOneExecutor stageOneExecutor;
     private final StageTwoExecutor stageTwoExecutor;
+    private final SummaryExecutor summaryExecutor;
     private final TransactionTemplate transactionTemplate;
     private final TransactionTemplate requiresNewTransactionTemplate;
 
@@ -55,10 +57,22 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
             StageOneExecutor stageOneExecutor,
             StageTwoExecutor stageTwoExecutor,
             PlatformTransactionManager transactionManager) {
+        this(store, analysisTaskExecutor, stageOneExecutor, stageTwoExecutor, null, transactionManager);
+    }
+
+    @Autowired
+    public ThreadPoolAnalysisDispatcher(
+            PipelineStore store,
+            @Qualifier(AnalysisExecutorConfig.ANALYSIS_TASK_EXECUTOR) Executor analysisTaskExecutor,
+            StageOneExecutor stageOneExecutor,
+            StageTwoExecutor stageTwoExecutor,
+            SummaryExecutor summaryExecutor,
+            PlatformTransactionManager transactionManager) {
         this.store = store;
         this.analysisTaskExecutor = analysisTaskExecutor;
         this.stageOneExecutor = stageOneExecutor;
         this.stageTwoExecutor = stageTwoExecutor;
+        this.summaryExecutor = summaryExecutor;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.requiresNewTransactionTemplate = new TransactionTemplate(transactionManager);
         this.requiresNewTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -129,6 +143,22 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
     @Override
     public void resumeAsrPolling(Long jobId, Long interviewId) {
         submitToExecutor(jobId, interviewId, JobType.TRANSCRIBE_AND_PROOFREAD, true);
+    }
+
+    @Override
+    public void dispatchSummaryJob(Long jobId, Long interviewId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == TransactionSynchronization.STATUS_COMMITTED) {
+                        submitToExecutor(jobId, interviewId, JobType.GENERATE_SUMMARY, false);
+                    }
+                }
+            });
+        } else {
+            submitToExecutor(jobId, interviewId, JobType.GENERATE_SUMMARY, false);
+        }
     }
 
     private Long dispatchInternal(
@@ -215,6 +245,12 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
             case TRANSCRIBE_AND_PROOFREAD -> stageOneExecutor.executeTranscribeAndProofread(jobId);
             case PROOFREAD_ONLY -> stageOneExecutor.executeProofreadOnly(jobId);
             case EXTRACT_QA -> stageTwoExecutor.executeExtractQa(jobId);
+            case GENERATE_SUMMARY -> {
+                if (summaryExecutor == null) {
+                    throw new IllegalStateException("SummaryExecutor is not configured");
+                }
+                summaryExecutor.executeGenerateSummary(jobId);
+            }
         }
     }
 
@@ -225,6 +261,17 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
             RejectedExecutionException ex) {
         log.warn("Analysis executor rejected jobId={}, interviewId={}, jobType={}: {}",
                 jobId, interviewId, jobType, ex.getMessage());
+        if (jobType == JobType.GENERATE_SUMMARY) {
+            requiresNewTransactionTemplate.executeWithoutResult(status -> {
+                if (store.isInterviewDeleted(interviewId)) {
+                    store.markJobCancelled(jobId, LocalDateTime.now());
+                    return;
+                }
+                store.markJobFailed(jobId, QUEUE_FULL_MESSAGE, LocalDateTime.now());
+                store.markSummaryFailedIfActiveJob(interviewId, jobId, QUEUE_FULL_MESSAGE);
+            });
+            return;
+        }
         AnalysisStatus failedStatus = failedStatusFor(jobType);
         requiresNewTransactionTemplate.executeWithoutResult(status -> {
             if (store.isInterviewDeleted(interviewId)) {
@@ -237,10 +284,6 @@ public class ThreadPoolAnalysisDispatcher implements AnalysisDispatcher {
     }
 
     static AnalysisStatus failedStatusFor(JobType jobType) {
-        return switch (jobType) {
-            case TRANSCRIBE_AND_PROOFREAD -> AnalysisStatus.TRANSCRIBE_FAILED;
-            case PROOFREAD_ONLY -> AnalysisStatus.PROOFREAD_FAILED;
-            case EXTRACT_QA -> AnalysisStatus.EXTRACT_FAILED;
-        };
+        return AnalysisDispatcher.failedStatusFor(jobType);
     }
 }

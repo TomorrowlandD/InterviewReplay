@@ -15,7 +15,7 @@
         <mybatis-plus.version>3.5.10.1</mybatis-plus.version>
         <rocketmq-spring.version>2.3.4</rocketmq-spring.version>
         <redisson.version>3.45.1</redisson.version>
-        <excluded.test.tags>manual-oss</excluded.test.tags>
+        <excluded.test.tags>manual-oss,manual-llm</excluded.test.tags>
     </properties>
     <dependencies>
         <dependency>

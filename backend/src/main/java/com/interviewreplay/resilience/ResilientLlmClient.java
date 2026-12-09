@@ -6,6 +6,7 @@ import com.interviewreplay.integration.llm.DeepSeekLlmClient;
 import com.interviewreplay.integration.llm.LlmClient;
 import com.interviewreplay.integration.llm.ProofreadResult;
 import com.interviewreplay.integration.llm.QaExtractResult;
+import com.interviewreplay.integration.llm.SummaryGenerateResult;
 import com.interviewreplay.integration.llm.TranscriptPromptLine;
 import com.interviewreplay.pipeline.PipelineExceptionClassifier;
 import java.util.List;
@@ -80,6 +81,15 @@ public class ResilientLlmClient implements LlmClient {
             Map<String, String> speakerMapping) {
         return executeWithResilience(
                 "llm.extractQaList", () -> delegate.extractQaList(lines, interviewType, speakerMapping));
+    }
+
+    @Override
+    public SummaryGenerateResult generateSummary(
+            List<TranscriptPromptLine> lines,
+            InterviewType interviewType,
+            Map<String, String> speakerMapping) {
+        return executeWithResilience(
+                "llm.generateSummary", () -> delegate.generateSummary(lines, interviewType, speakerMapping));
     }
 
     private <T> T executeWithResilience(String operationName, Supplier<T> action) {

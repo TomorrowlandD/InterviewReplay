@@ -11,4 +11,5 @@ public class DeepSeekProperties {
     private String apiKey;
     private String baseUrl;
     private String model;
+    private int summaryMaxInputChars = 60000;
 }

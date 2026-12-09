@@ -6,9 +6,13 @@ import com.interviewreplay.common.MasteryStatus;
 import com.interviewreplay.common.ResultStatus;
 import com.interviewreplay.entity.InterviewQa;
 import com.interviewreplay.entity.InterviewRecord;
+import com.interviewreplay.entity.InterviewSummary;
+import com.interviewreplay.entity.dto.SummaryContent;
 import com.interviewreplay.mapper.InterviewQaMapper;
+import com.interviewreplay.mapper.InterviewSummaryMapper;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -17,10 +21,20 @@ public class ExportService {
 
     private final InterviewService interviewService;
     private final InterviewQaMapper interviewQaMapper;
+    private final InterviewSummaryMapper interviewSummaryMapper;
 
     public ExportService(InterviewService interviewService, InterviewQaMapper interviewQaMapper) {
+        this(interviewService, interviewQaMapper, null);
+    }
+
+    @Autowired
+    public ExportService(
+            InterviewService interviewService,
+            InterviewQaMapper interviewQaMapper,
+            InterviewSummaryMapper interviewSummaryMapper) {
         this.interviewService = interviewService;
         this.interviewQaMapper = interviewQaMapper;
+        this.interviewSummaryMapper = interviewSummaryMapper;
     }
 
     public record MarkdownExport(String filename, String content) {
@@ -33,9 +47,14 @@ public class ExportService {
                         .eq(InterviewQa::getInterviewId, interviewId)
                         .orderByAsc(InterviewQa::getSortOrder)
                         .orderByAsc(InterviewQa::getId));
+        InterviewSummary summary = interviewSummaryMapper == null
+                ? null
+                : interviewSummaryMapper.selectOne(
+                        Wrappers.<InterviewSummary>lambdaQuery()
+                                .eq(InterviewSummary::getInterviewId, interviewId));
 
         String filename = buildFilename(record);
-        String content = renderMarkdown(record, qas);
+        String content = renderMarkdown(record, qas, summary);
         return new MarkdownExport(filename, content);
     }
 
@@ -56,7 +75,7 @@ public class ExportService {
         return value.trim().replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
     }
 
-    private String renderMarkdown(InterviewRecord record, List<InterviewQa> qas) {
+    private String renderMarkdown(InterviewRecord record, List<InterviewQa> qas, InterviewSummary summary) {
         boolean isGrad = InterviewType.orDefault(record.getInterviewType()) == InterviewType.GRAD_RECOMMENDATION;
         StringBuilder sb = new StringBuilder();
         sb.append("---\n");
@@ -110,6 +129,10 @@ public class ExportService {
         }
         sb.append("- **问答总数**：").append(qas.size()).append("\n\n");
 
+        if (summary != null && summary.getContentJson() != null) {
+            renderSmartSummarySection(sb, summary.getContentJson());
+        }
+
         if (record.getSummaryNotes() != null && !record.getSummaryNotes().isBlank()) {
             sb.append(isGrad ? "## 整场复试总结\n\n" : "## 整场面试总结\n\n");
             sb.append(record.getSummaryNotes().trim()).append("\n\n");
@@ -151,6 +174,73 @@ public class ExportService {
             }
         }
         return sb.toString();
+    }
+
+    private void renderSmartSummarySection(StringBuilder sb, SummaryContent content) {
+        sb.append("## 智能摘要\n\n");
+        if (content.overview() != null && !content.overview().isBlank()) {
+            sb.append("### 面试总结\n\n");
+            sb.append(content.overview().trim()).append("\n\n");
+        }
+        if (content.chapters() != null && !content.chapters().isEmpty()) {
+            sb.append("### 章节摘要\n\n");
+            for (SummaryContent.Chapter ch : content.chapters()) {
+                sb.append("- ");
+                if (ch.startMs() != null) {
+                    sb.append("**").append(formatTimeRange(ch.startMs(), ch.endMs())).append("｜")
+                            .append(ch.title()).append("**：");
+                } else {
+                    sb.append("**").append(ch.title()).append("**：");
+                }
+                sb.append(ch.summary()).append('\n');
+            }
+            sb.append('\n');
+        }
+        if (content.topicGroups() != null && !content.topicGroups().isEmpty()) {
+            sb.append("### 核心考察内容\n\n");
+            for (SummaryContent.TopicGroup group : content.topicGroups()) {
+                if (group.name() == null || group.points() == null || group.points().isEmpty()) {
+                    continue;
+                }
+                sb.append("- **").append(group.name()).append("**：")
+                        .append(String.join("、", group.points())).append('\n');
+            }
+            sb.append('\n');
+        }
+        if (content.followUps() != null) {
+            List<SummaryContent.ExplicitItem> explicitItems = content.followUps().explicitItems() != null
+                    ? content.followUps().explicitItems() : List.of();
+            List<SummaryContent.ReviewClue> reviewClues = content.followUps().reviewClues() != null
+                    ? content.followUps().reviewClues() : List.of();
+            if (!explicitItems.isEmpty() || !reviewClues.isEmpty()) {
+                sb.append("### 后续关注事项\n\n");
+                if (!explicitItems.isEmpty()) {
+                    sb.append("**面试中明确提及**\n\n");
+                    for (SummaryContent.ExplicitItem item : explicitItems) {
+                        sb.append("- ").append(item.text());
+                        if (item.startMs() != null) {
+                            sb.append("（").append(formatTimeRange(item.startMs(), item.endMs())).append("）");
+                        }
+                        sb.append('\n');
+                    }
+                    sb.append('\n');
+                }
+                if (!reviewClues.isEmpty()) {
+                    sb.append("**复习线索**\n\n");
+                    for (SummaryContent.ReviewClue clue : reviewClues) {
+                        sb.append("- ").append(clue.text());
+                        if (clue.startMs() != null) {
+                            sb.append("（").append(formatTimeRange(clue.startMs(), clue.endMs())).append("）");
+                        }
+                        if (clue.evidence() != null && !clue.evidence().isBlank()) {
+                            sb.append(" — 依据：").append(clue.evidence());
+                        }
+                        sb.append('\n');
+                    }
+                    sb.append('\n');
+                }
+            }
+        }
     }
 
     private String formatResultStatus(ResultStatus status, boolean isGrad) {

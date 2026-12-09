@@ -124,7 +124,7 @@
           />
         </div>
 
-        <!-- 右栏：双 Tab 复盘工作区 -->
+        <!-- 右栏：三 Tab 复盘工作区 -->
         <section class="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm lg:col-span-7">
           <div class="flex items-center justify-between border-b border-slate-100 px-4 pt-2">
             <el-tabs v-model="activeTab" class="detail-tabs flex-1">
@@ -138,7 +138,29 @@
                   </span>
                 </template>
               </el-tab-pane>
-              <el-tab-pane label="场次总结与设置" name="summary" />
+              <el-tab-pane label="智能摘要" name="ai-summary">
+                <template #label>
+                  <span class="inline-flex items-center gap-1.5 text-sm font-medium">
+                    <span>智能摘要</span>
+                    <span
+                      v-if="smartSummary?.status === 'GENERATING'"
+                      class="h-2 w-2 rounded-full bg-indigo-500 animate-pulse"
+                      title="正在生成"
+                    />
+                    <span
+                      v-else-if="smartSummary?.status === 'FAILED'"
+                      class="h-2 w-2 rounded-full bg-rose-500"
+                      title="生成失败"
+                    />
+                    <span
+                      v-else-if="smartSummary?.hasContent && smartSummary.summaryStale"
+                      class="h-2 w-2 rounded-full bg-amber-500"
+                      title="逐字稿已更新，摘要待更新"
+                    />
+                  </span>
+                </template>
+              </el-tab-pane>
+              <el-tab-pane label="场次信息与笔记" name="meta" />
             </el-tabs>
 
             <el-button
@@ -244,7 +266,20 @@
             </div>
           </div>
 
-          <!-- Tab 2: 场次总结与设置 -->
+          <!-- Tab 2: 智能摘要 -->
+          <SmartSummaryPane
+            v-else-if="activeTab === 'ai-summary'"
+            :summary="smartSummary"
+            :scene-label="sceneMeta.label"
+            :can-generate="canGenerateSummary"
+            :generating="summaryActionLoading"
+            :saving="savingSummary"
+            @generate="requestGenerateSummary"
+            @update="handleUpdateSummary"
+            @jump-anchor="handleJumpFromSummaryAnchor"
+          />
+
+          <!-- Tab 3: 场次信息与笔记 -->
           <div v-else class="flex-1 overflow-y-auto p-5 space-y-6">
             <el-form label-position="top" class="max-w-2xl space-y-2">
               <div class="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600">
@@ -439,6 +474,39 @@
         </div>
       </template>
     </el-dialog>
+
+    <!-- 智能摘要人工修改覆盖确认弹窗 -->
+    <el-dialog
+      v-model="summaryOverwriteDialogVisible"
+      title="确认覆盖已人工修改的智能摘要？"
+      width="480px"
+    >
+      <div class="space-y-3 text-sm leading-relaxed text-slate-700">
+        <p class="m-0">
+          检测到你已对当前智能摘要进行过<strong>人工编辑或条目删除</strong>。
+        </p>
+        <p class="m-0 text-xs text-slate-500">
+          重新生成期间旧摘要将保持只读可见；仅在新结果校验通过后原子替换（若生成失败或逐字稿再次变更，原有摘要会完好保留）。建议先导出 Markdown 备份再继续。
+        </p>
+      </div>
+      <template #footer>
+        <div class="flex items-center justify-between">
+          <el-button plain :icon="Download" @click="handleExportMarkdown">
+            先导出 Markdown 备份
+          </el-button>
+          <div class="flex gap-2">
+            <el-button @click="summaryOverwriteDialogVisible = false">取消</el-button>
+            <el-button
+              type="warning"
+              :loading="summaryActionLoading"
+              @click="confirmOverwriteSummary"
+            >
+              确认覆盖并重新生成
+            </el-button>
+          </div>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -452,6 +520,7 @@ import { interviewApi, isDemoMode } from '@/api/interviews'
 import AudioPlayerBar from '@/components/AudioPlayerBar.vue'
 import QaCard from '@/components/QaCard.vue'
 import QaFormDialog from '@/components/QaFormDialog.vue'
+import SmartSummaryPane from '@/components/SmartSummaryPane.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TranscriptPane from '@/components/TranscriptPane.vue'
 import {
@@ -463,8 +532,10 @@ import {
   type QaCategory,
   type QaItem,
   type ResultStatus,
+  type SmartSummaryView,
   type TranscriptSegment,
   type UpdateQaPayload,
+  type UpdateSummaryPayload,
   type UpdateTranscriptPayload,
 } from '@/types/interview'
 import {
@@ -498,12 +569,15 @@ const qaSourceVersion = ref<number | null>(null)
 const transcriptStale = ref(false)
 
 const qas = ref<QaItem[]>([])
-const activeTab = ref<'qas' | 'summary'>('qas')
+const smartSummary = ref<SmartSummaryView | null>(null)
+const activeTab = ref<'qas' | 'ai-summary' | 'meta'>('qas')
 const currentAudioMs = ref(0)
 const activeQaId = ref<number | null>(null)
 const highlightRange = ref<{ startSeqId: number; endSeqId: number } | null>(null)
 
 const actionLoading = ref(false)
+const summaryActionLoading = ref(false)
+const savingSummary = ref(false)
 const savingTranscript = ref(false)
 const savingMeta = ref(false)
 const savingQa = ref(false)
@@ -516,6 +590,8 @@ const uploadingFileName = ref('')
 const qaDialogVisible = ref(false)
 const editingQa = ref<QaItem | null>(null)
 const overwriteDialogVisible = ref(false)
+const summaryOverwriteDialogVisible = ref(false)
+const pendingSummaryForceRegenerate = ref(false)
 
 const qaFilters = reactive({
   starredOnly: false,
@@ -538,6 +614,18 @@ const canExtractQa = computed(() => {
   if (!detail.value) return false
   const s = detail.value.analysisStatus
   return s === 'READY_FOR_EXTRACT' || s === 'COMPLETED' || s === 'EXTRACTING'
+})
+
+const canGenerateSummary = computed(() => {
+  if (!detail.value) return false
+  const s = detail.value.analysisStatus
+  return (
+    transcriptVersion.value >= 1 &&
+    (s === 'READY_FOR_EXTRACT' ||
+      s === 'EXTRACTING' ||
+      s === 'EXTRACT_FAILED' ||
+      s === 'COMPLETED')
+  )
 })
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -573,6 +661,14 @@ async function fetchQas() {
   }
 }
 
+async function fetchSummary() {
+  try {
+    smartSummary.value = await interviewApi.getSummary(props.id)
+  } catch {
+    // 忽略摘要加载偶发错误，避免阻塞主详情页渲染
+  }
+}
+
 async function fetchAll() {
   loading.value = true
   try {
@@ -584,7 +680,7 @@ async function fetchAll() {
     latestJob.value = statusRes.latestJob
     syncMetaForm(d)
 
-    await Promise.all([fetchTranscript(), fetchQas()])
+    await Promise.all([fetchTranscript(), fetchQas(), fetchSummary()])
     syncPolling()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '加载面试详情失败')
@@ -594,13 +690,19 @@ async function fetchAll() {
 }
 
 function syncPolling() {
-  const running = detail.value ? isRunningStatus(detail.value.analysisStatus) : false
+  const mainRunning = detail.value ? isRunningStatus(detail.value.analysisStatus) : false
+  const summaryRunning = smartSummary.value?.status === 'GENERATING'
+  const running = mainRunning || summaryRunning
   if (running && !pollTimer) {
     pollTimer = setInterval(async () => {
       if (!detail.value) return
       try {
         const prevStatus = detail.value.analysisStatus
-        const statusRes = await interviewApi.getAnalysisStatus(props.id)
+        const prevSummaryStatus = smartSummary.value?.status
+        const [statusRes, summaryRes] = await Promise.all([
+          interviewApi.getAnalysisStatus(props.id),
+          interviewApi.getSummary(props.id),
+        ])
         detail.value.analysisStatus = statusRes.analysisStatus
         detail.value.lastErrorMessage = statusRes.lastErrorMessage
         detail.value.qaCount = statusRes.qaCount
@@ -611,6 +713,7 @@ function syncPolling() {
         qaSourceVersion.value = statusRes.qaSourceVersion
         transcriptStale.value = statusRes.transcriptStale
         latestJob.value = statusRes.latestJob
+        smartSummary.value = summaryRes
 
         if (prevStatus !== statusRes.analysisStatus && !isRunningStatus(statusRes.analysisStatus)) {
           await Promise.all([fetchTranscript(), fetchQas()])
@@ -619,8 +722,15 @@ function syncPolling() {
           } else if (statusRes.analysisStatus === 'COMPLETED') {
             ElMessage.success('结构化问答提取完成')
           }
-          syncPolling()
         }
+        if (prevSummaryStatus === 'GENERATING' && summaryRes.status !== 'GENERATING') {
+          if (summaryRes.status === 'READY') {
+            ElMessage.success('智能摘要已就绪')
+          } else if (summaryRes.status === 'FAILED') {
+            ElMessage.error(summaryRes.lastErrorMessage || '智能摘要生成失败')
+          }
+        }
+        syncPolling()
       } catch {
         // 忽略偶发轮询网络抖动
       }
@@ -680,6 +790,114 @@ function handleJumpFromQa(qa: QaItem) {
   }
 }
 
+function handleJumpFromSummaryAnchor(anchor: {
+  startMs: number | null
+  startSeqId: number
+  endSeqId: number
+}) {
+  if (anchor.startMs !== null) {
+    playerRef.value?.seekToMs(anchor.startMs, true)
+  }
+  highlightRange.value = {
+    startSeqId: anchor.startSeqId,
+    endSeqId: anchor.endSeqId,
+  }
+  transcriptPaneRef.value?.scrollToSeq(anchor.startSeqId)
+}
+
+async function requestGenerateSummary(
+  options: { forceRegenerate: boolean; isRetry?: boolean },
+  confirmedOverwrite = false
+) {
+  if (!detail.value) return
+  const { forceRegenerate, isRetry = false } = options
+
+  // 1. 重确认：已人工修改过摘要时，直接走强确认弹窗（提供 Markdown 备份与版本号校验），避免重复弹窗
+  if (smartSummary.value?.manuallyModified && !confirmedOverwrite) {
+    pendingSummaryForceRegenerate.value = forceRegenerate
+    summaryOverwriteDialogVisible.value = true
+    return
+  }
+
+  // 2. 轻确认：已有摘要、未人工修改且非失败重试时，弹出精简确认防止误触消耗 Token
+  if (
+    !confirmedOverwrite &&
+    !isRetry &&
+    forceRegenerate &&
+    smartSummary.value?.hasContent &&
+    !smartSummary.value.manuallyModified
+  ) {
+    try {
+      await ElMessageBox.confirm(
+        '将重新调用大模型替换当前摘要（生成期间旧摘要保持只读，失败不会丢失），确认继续吗？',
+        '重新生成智能摘要',
+        {
+          type: 'info',
+          confirmButtonText: '确认重新生成',
+          cancelButtonText: '取消',
+        }
+      )
+    } catch {
+      return
+    }
+  }
+
+  summaryActionLoading.value = true
+  try {
+    const res = await interviewApi.generateSummary(props.id, {
+      forceRegenerate,
+      confirmedOverwrite,
+      expectedSummaryVersion: confirmedOverwrite ? (smartSummary.value?.summaryVersion ?? null) : null,
+    })
+    summaryOverwriteDialogVisible.value = false
+    if (res.reused && res.summary) {
+      smartSummary.value = res.summary
+      ElMessage.success('已复用当前逐字稿版本的智能摘要')
+      return
+    }
+    await fetchSummary()
+    ElMessage.success(
+      res.alreadyRunning
+        ? '智能摘要正在生成中，请稍候'
+        : '已启动智能摘要生成，旧摘要在完成前保持只读可见'
+    )
+    syncPolling()
+  } catch (err) {
+    if (err instanceof ApiError && err.code === ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED) {
+      pendingSummaryForceRegenerate.value = forceRegenerate
+      await fetchSummary()
+      summaryOverwriteDialogVisible.value = true
+      return
+    }
+    if (err instanceof ApiError && err.code === ERROR_CODES.CONFLICT_STATE) {
+      summaryOverwriteDialogVisible.value = false
+      await fetchSummary()
+    }
+    ElMessage.error(err instanceof Error ? err.message : '触发智能摘要生成失败')
+  } finally {
+    summaryActionLoading.value = false
+  }
+}
+
+function confirmOverwriteSummary() {
+  requestGenerateSummary({ forceRegenerate: pendingSummaryForceRegenerate.value, isRetry: true }, true)
+}
+
+async function handleUpdateSummary(payload: UpdateSummaryPayload) {
+  savingSummary.value = true
+  try {
+    smartSummary.value = await interviewApi.updateSummary(props.id, payload)
+    ElMessage.success('智能摘要已更新')
+  } catch (err) {
+    if (err instanceof ApiError && err.code === ERROR_CODES.CONFLICT_STATE) {
+      await fetchSummary()
+    }
+    ElMessage.error(err instanceof Error ? err.message : '更新智能摘要失败')
+  } finally {
+    savingSummary.value = false
+  }
+}
+
 async function handleSaveTranscript(payload: UpdateTranscriptPayload) {
   savingTranscript.value = true
   try {
@@ -692,7 +910,7 @@ async function handleSaveTranscript(payload: UpdateTranscriptPayload) {
       detail.value.qaSourceVersion = res.qaSourceVersion
       detail.value.transcriptStale = res.transcriptStale
     }
-    await fetchTranscript()
+    await Promise.all([fetchTranscript(), fetchSummary()])
     ElMessage.success('逐字稿校对已保存')
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存逐字稿失败')

@@ -312,3 +312,93 @@ export interface ListQasQuery {
   starredOnly?: boolean
   masteryStatus?: MasteryStatus | ''
 }
+
+export type SummaryStatus = 'NOT_GENERATED' | 'GENERATING' | 'READY' | 'FAILED'
+
+export interface SummaryChapter {
+  id: string
+  title: string
+  summary: string
+  startSeqId: number
+  endSeqId: number
+  startMs: number | null
+  endMs: number | null
+}
+
+export interface SummaryTopicGroup {
+  name: string
+  points: string[]
+}
+
+export interface SummaryExplicitItem {
+  id: string
+  text: string
+  startSeqId: number | null
+  endSeqId: number | null
+  startMs: number | null
+  endMs: number | null
+}
+
+export interface SummaryReviewClue {
+  id: string
+  text: string
+  evidence: string
+  startSeqId: number | null
+  endSeqId: number | null
+  startMs: number | null
+  endMs: number | null
+}
+
+export interface SummaryFollowUps {
+  explicitItems: SummaryExplicitItem[]
+  reviewClues: SummaryReviewClue[]
+}
+
+export interface SmartSummaryContent {
+  overview: string
+  chapters: SummaryChapter[]
+  topicGroups: SummaryTopicGroup[]
+  followUps: SummaryFollowUps
+}
+
+export interface SmartSummaryView {
+  interviewId: number
+  status: SummaryStatus
+  hasContent: boolean
+  content: SmartSummaryContent | null
+  transcriptVersion: number
+  sourceTranscriptVersion: number | null
+  summaryStale: boolean
+  promptVersion: string | null
+  manuallyModified: boolean
+  summaryVersion: number
+  activeJobId: number | null
+  lastErrorMessage: string | null
+  generatedAt: string | null
+  updatedAt: string | null
+}
+
+export interface GenerateSummaryPayload {
+  forceRegenerate?: boolean
+  confirmedOverwrite?: boolean
+  expectedSummaryVersion?: number | null
+}
+
+export interface GenerateSummaryResponse {
+  jobId: number | null
+  status: SummaryStatus
+  reused: boolean
+  alreadyRunning: boolean
+  summary: SmartSummaryView | null
+}
+
+export interface UpdateSummaryPayload {
+  expectedSummaryVersion: number
+  overview?: string
+  chapters?: Array<{
+    id: string
+    title: string
+    summary: string
+  }>
+  deletedFollowUpIds?: string[]
+}

@@ -7,6 +7,8 @@ import {
   type AudioUrlResponse,
   type CreateInterviewPayload,
   type CreateQaPayload,
+  type GenerateSummaryPayload,
+  type GenerateSummaryResponse,
   type InterviewDetail,
   type InterviewSummary,
   type JobDispatchResponse,
@@ -16,10 +18,13 @@ import {
   type PageResponse,
   type QaItem,
   type QaListResponse,
+  type SmartSummaryContent,
+  type SmartSummaryView,
   type TranscriptResponse,
   type TranscriptSegment,
   type UpdateInterviewPayload,
   type UpdateQaPayload,
+  type UpdateSummaryPayload,
   type UpdateTranscriptPayload,
   type UpdateTranscriptResponse,
 } from '@/types/interview'
@@ -29,6 +34,7 @@ interface MockInterviewEntry {
   latestJob: LatestJobInfo | null
   segments: TranscriptSegment[]
   qas: QaItem[]
+  smartSummary?: SmartSummaryView
 }
 
 const nowIso = () => new Date().toISOString().slice(0, 19)
@@ -1136,5 +1142,289 @@ export const mockApi = {
     a.click()
     a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
+  },
+
+  async getSummary(id: number): Promise<SmartSummaryView> {
+    await delay(100)
+    const entry = findEntry(id)
+    const d = entry.detail
+    if (!entry.smartSummary) {
+      return {
+        interviewId: d.id,
+        status: 'NOT_GENERATED',
+        hasContent: false,
+        content: null,
+        transcriptVersion: d.transcriptVersion,
+        sourceTranscriptVersion: null,
+        summaryStale: false,
+        promptVersion: null,
+        manuallyModified: false,
+        summaryVersion: 0,
+        activeJobId: null,
+        lastErrorMessage: null,
+        generatedAt: null,
+        updatedAt: null,
+      }
+    }
+    const s = entry.smartSummary
+    const stale =
+      s.content !== null &&
+      s.sourceTranscriptVersion !== null &&
+      s.sourceTranscriptVersion !== d.transcriptVersion
+    return structuredClone({
+      ...s,
+      transcriptVersion: d.transcriptVersion,
+      summaryStale: stale,
+    })
+  },
+
+  async generateSummary(
+    id: number,
+    payload: GenerateSummaryPayload = {}
+  ): Promise<GenerateSummaryResponse> {
+    await delay(150)
+    const entry = findEntry(id)
+    const d = entry.detail
+    const allowed: AnalysisStatus[] = [
+      'READY_FOR_EXTRACT',
+      'EXTRACTING',
+      'EXTRACT_FAILED',
+      'COMPLETED',
+    ]
+    if (d.transcriptVersion < 1 || !allowed.includes(d.analysisStatus)) {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '逐字稿尚未就绪，暂不能生成智能摘要', 409)
+    }
+
+    const existing = entry.smartSummary
+    if (existing && existing.status === 'GENERATING' && existing.activeJobId !== null) {
+      return {
+        jobId: existing.activeJobId,
+        status: 'GENERATING',
+        reused: false,
+        alreadyRunning: true,
+        summary: null,
+      }
+    }
+
+    if (
+      !payload.forceRegenerate &&
+      existing &&
+      existing.content !== null &&
+      existing.sourceTranscriptVersion === d.transcriptVersion &&
+      existing.promptVersion === 'v1'
+    ) {
+      return {
+        jobId: null,
+        status: 'READY',
+        reused: true,
+        alreadyRunning: false,
+        summary: structuredClone(existing),
+      }
+    }
+
+    if (existing && existing.manuallyModified) {
+      if (!payload.confirmedOverwrite) {
+        throw new ApiError(
+          ERROR_CODES.CONFIRM_OVERWRITE_REQUIRED,
+          '请确认覆盖已人工修改的智能摘要',
+          409
+        )
+      }
+      if (payload.expectedSummaryVersion !== existing.summaryVersion) {
+        throw new ApiError(
+          ERROR_CODES.CONFLICT_STATE,
+          '摘要内容已更新，请刷新查看最新版本后再确认覆盖',
+          409
+        )
+      }
+    }
+
+    const jobId = nextJobId++
+    const baseVersion = existing?.summaryVersion ?? 0
+    entry.smartSummary = {
+      interviewId: d.id,
+      status: 'GENERATING',
+      hasContent: existing?.hasContent ?? false,
+      content: existing?.content ?? null,
+      transcriptVersion: d.transcriptVersion,
+      sourceTranscriptVersion: existing?.sourceTranscriptVersion ?? null,
+      summaryStale: existing?.summaryStale ?? false,
+      promptVersion: existing?.promptVersion ?? null,
+      manuallyModified: existing?.manuallyModified ?? false,
+      summaryVersion: baseVersion,
+      activeJobId: jobId,
+      lastErrorMessage: null,
+      generatedAt: existing?.generatedAt ?? null,
+      updatedAt: nowIso(),
+    }
+
+    const isGrad = d.interviewType === 'GRAD_RECOMMENDATION'
+    const firstSeq = entry.segments[0]?.seqId ?? 1
+    const midSeq = entry.segments[Math.floor(entry.segments.length / 2)]?.seqId ?? firstSeq
+    const lastSeq = entry.segments[entry.segments.length - 1]?.seqId ?? midSeq
+    const firstMs = entry.segments[0]?.startMs ?? 0
+    const midMs = entry.segments[Math.floor(entry.segments.length / 2)]?.startMs ?? 60000
+    const lastEndMs = entry.segments[entry.segments.length - 1]?.endMs ?? 180000
+
+    setTimeout(() => {
+      if (!entry.smartSummary || entry.smartSummary.activeJobId !== jobId) return
+      const demoContent: SmartSummaryContent = isGrad
+        ? {
+            overview: `本场推免复试围绕考生的科研经历、专业课基础与英语口试展开，多位评审老师就论文方法与核心专业概念进行了接力追问，末尾确认了后续材料提交与导师沟通安排。`,
+            chapters: [
+              {
+                id: 'ch-1',
+                title: '英文自我介绍与科研项目汇报',
+                summary: '完成英语口试与核心科研论文背景阐述。',
+                startSeqId: firstSeq,
+                endSeqId: midSeq,
+                startMs: firstMs,
+                endMs: midMs,
+              },
+              {
+                id: 'ch-2',
+                title: '专业课基础追问与师生交流',
+                summary: '交叉考察专业核心概念并沟通后续复试安排。',
+                startSeqId: Math.min(midSeq + 1, lastSeq),
+                endSeqId: lastSeq,
+                startMs: midMs,
+                endMs: lastEndMs,
+              },
+            ],
+            topicGroups: [
+              { name: '科研与论文', points: ['实验基线对比', '核心创新点', '消融实验'] },
+              { name: '专业课基础', points: ['操作系统', '计算机网络', '数据结构'] },
+            ],
+            followUps: {
+              explicitItems: [
+                {
+                  id: 'exp-1',
+                  text: '按时向教务老师补发成绩单与论文全文',
+                  startSeqId: lastSeq,
+                  endSeqId: lastSeq,
+                  startMs: midMs,
+                  endMs: lastEndMs,
+                },
+              ],
+              reviewClues: [],
+            },
+          }
+        : {
+            overview: `本场面试围绕候选人的核心项目、Java 后端基础及系统架构设计展开，重点考察了并发编程、MySQL、Redis 与异步任务可靠性设计，末尾双方就岗位职责与实习安排进行了交流。`,
+            chapters: [
+              {
+                id: 'ch-1',
+                title: '自我介绍与项目背景',
+                summary: '介绍教育背景、技术栈与核心个人项目架构。',
+                startSeqId: firstSeq,
+                endSeqId: midSeq,
+                startMs: firstMs,
+                endMs: midMs,
+              },
+              {
+                id: 'ch-2',
+                title: '技术深挖与岗位交流',
+                summary: '结合项目交叉考察并发、数据库、消息可靠性与团队业务方向。',
+                startSeqId: Math.min(midSeq + 1, lastSeq),
+                endSeqId: lastSeq,
+                startMs: midMs,
+                endMs: lastEndMs,
+              },
+            ],
+            topicGroups: [
+              { name: 'Java 基础与并发', points: ['线程池', '锁机制', '并发安全'] },
+              { name: '数据库与消息队列', points: ['事务隔离', '间隙锁', '消费幂等'] },
+            ],
+            followUps: {
+              explicitItems: [
+                {
+                  id: 'exp-1',
+                  text: '确认实习到岗时间及可实习时长',
+                  startSeqId: lastSeq,
+                  endSeqId: lastSeq,
+                  startMs: midMs,
+                  endMs: lastEndMs,
+                },
+              ],
+              reviewClues: [
+                {
+                  id: 'clue-1',
+                  text: '进一步梳理 MySQL 间隙锁死锁触发条件与加锁顺序',
+                  evidence: '追问 RR 隔离级别下交叉插入死锁顺序时回答不够完整',
+                  startSeqId: midSeq,
+                  endSeqId: midSeq,
+                  startMs: midMs,
+                  endMs: midMs + 15000,
+                },
+              ],
+            },
+          }
+
+      const ts = nowIso()
+      entry.smartSummary = {
+        interviewId: d.id,
+        status: 'READY',
+        hasContent: true,
+        content: demoContent,
+        transcriptVersion: d.transcriptVersion,
+        sourceTranscriptVersion: d.transcriptVersion,
+        summaryStale: false,
+        promptVersion: 'v1',
+        manuallyModified: false,
+        summaryVersion: baseVersion + 1,
+        activeJobId: null,
+        lastErrorMessage: null,
+        generatedAt: ts,
+        updatedAt: ts,
+      }
+    }, 900)
+
+    return {
+      jobId,
+      status: 'GENERATING',
+      reused: false,
+      alreadyRunning: false,
+      summary: null,
+    }
+  },
+
+  async updateSummary(id: number, payload: UpdateSummaryPayload): Promise<SmartSummaryView> {
+    await delay(120)
+    const entry = findEntry(id)
+    const s = entry.smartSummary
+    if (!s || !s.content) {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '尚未生成智能摘要，无法编辑', 409)
+    }
+    if (s.status === 'GENERATING') {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '智能摘要生成中，暂不支持编辑', 409)
+    }
+    if (payload.expectedSummaryVersion !== s.summaryVersion) {
+      throw new ApiError(ERROR_CODES.CONFLICT_STATE, '摘要版本已过期，请刷新后重试', 409)
+    }
+
+    const next = structuredClone(s.content)
+    if (payload.overview !== undefined) {
+      next.overview = payload.overview.trim()
+    }
+    if (payload.chapters && payload.chapters.length > 0) {
+      for (const edit of payload.chapters) {
+        const target = next.chapters.find((c) => c.id === edit.id)
+        if (target) {
+          target.title = edit.title.trim()
+          target.summary = edit.summary.trim()
+        }
+      }
+    }
+    if (payload.deletedFollowUpIds && payload.deletedFollowUpIds.length > 0) {
+      const del = new Set(payload.deletedFollowUpIds)
+      next.followUps.explicitItems = next.followUps.explicitItems.filter((i) => !del.has(i.id))
+      next.followUps.reviewClues = next.followUps.reviewClues.filter((i) => !del.has(i.id))
+    }
+
+    s.content = next
+    s.manuallyModified = true
+    s.summaryVersion += 1
+    s.updatedAt = nowIso()
+    return structuredClone(s)
   },
 }
