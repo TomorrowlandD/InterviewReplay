@@ -152,11 +152,11 @@ flowchart TB
 | :--- | :--- | :--- |
 | **前端界面** | Vue 3.5 + Vite 6 + TypeScript + Element Plus + Tailwind CSS + SparkMD5 | 双页面工作台、音文三向联动、Web Worker 分片直传、独立 Demo 模式 |
 | **后端核心** | Java 21 + Spring Boot 3.4.13 + MyBatis-Plus 3.5 | REST API、参数校验、任务状态机与模块化单体编排 |
-| **数据与存储** | MySQL 8 + 阿里云 OSS（私有 Bucket） | 档案/任务/逐字稿/问答/上传会话持久化、私有存储分片直传与动态签名播放 |
+| **数据与存储** | MySQL 8 + Flyway + 阿里云 OSS（私有 Bucket） | 档案/任务/逐字稿/问答/智能摘要/上传会话持久化、版本化表结构迁移、私有存储分片直传与动态签名播放 |
 | **异步与调度** | RocketMQ 5.3.1 / Spring 有界线程池 | 双模式异步派发、双 Topic 长短任务隔离、发送补偿、死信队列与断点恢复 |
 | **分布式协调与容错** | Redis 7 + Redisson 3.45 | 分布式内容去重锁、Redis + Lua 双层令牌桶限流、外部异常分类与指数退避重试 |
 | **音视频与 AI** | FFmpeg + 阿里云百炼 Paraformer-v2 + DeepSeek | 音频 16kHz 单声道转码、多人语音转写与说话人分离、AI 初步校对、结构化问答提取与智能摘要生成 |
-| **本地编排** | Docker Compose | 支持仅启动 MySQL（轻量模式）或一键拉起 MySQL + Redis + RocketMQ（完整模式） |
+| **容器编排** | Docker Compose | 支持 `deploy/` 六容器一键部署，以及本地开发轻量（仅 MySQL）/完整（MySQL + Redis + RocketMQ）模式 |
 
 ---
 
@@ -250,7 +250,7 @@ mvn test             # 运行单元与核心回归测试（Mock 外部服务，�
 mvn spring-boot:run
 ```
 
-启动后会自动执行 `db/schema.sql` 初始化数据表，可另开终端确认接口可用：
+启动后会自动通过 Flyway 执行 `db/migration/V1__init_schema.sql` 初始化与迁移数据表，可另开终端确认接口可用：
 
 ```bash
 curl http://127.0.0.1:8080/api/v1/interviews
