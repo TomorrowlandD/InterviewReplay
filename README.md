@@ -12,6 +12,10 @@
   <img src="https://img.shields.io/badge/License-MIT-007EC6?style=flat-square" alt="License MIT" />
 </p>
 
+<p>
+  <strong>简体中文</strong> | <a href="README_EN.md">English</a>
+</p>
+
 **面向求职与推免面试的 AI 结构化复盘与个人知识沉淀平台**
 
 将几十分钟的面试录音转化为**可精准回听、可人工校对、可结构化复盘、可一键导出 Markdown** 的个人面试档案。
@@ -309,7 +313,8 @@ InterviewReplay/
 ├── docker/                      # 本地开发中间件配置（RocketMQ Broker 配置）
 ├── docker-compose.yml           # 本地开发中间件编排文件（MySQL / Redis / RocketMQ）
 ├── .env.example                 # 环境变量模板
-└── README.md
+├── README.md                    # 中文文档（主文档）
+└── README_EN.md                 # English README
 ```
 
 ---
