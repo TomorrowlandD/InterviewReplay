@@ -32,19 +32,19 @@ Turn hour-long interview recordings into personal archives that are **accurately
 
 **1. Interview Review Detail · Q&A Review (Dual-Pane Audio–Transcript Sync & Floating Audio Deck)**
 
-![Interview Review Detail (Q&A)](assets/preview-detail.jpg)
+![Interview Review Detail (Q&A)](assets/preview-detail.webp)
 
 **2. Interview Review Detail · Smart Summary (Overview, Core Topics & Timeline)**
 
-![Interview Review Detail (Smart Summary)](assets/preview-summary.jpg)
+![Interview Review Detail (Smart Summary)](assets/preview-summary.webp)
 
 **3. Interview Archive List (3-Scene Badges, 2-Level Filters & Pagination)**
 
-![Interview Archive List](assets/preview-list.jpg)
+![Interview Archive List](assets/preview-list.webp)
 
 **4. 3-Scene Quick Create Modal & Multipart Direct Upload**
 
-![3-Scene Quick Create Modal](assets/preview-create.jpg)
+![3-Scene Quick Create Modal](assets/preview-create.webp)
 
 > You can also preview the frontend locally at `http://127.0.0.1:5173/?demo` without starting the backend or middleware.
 

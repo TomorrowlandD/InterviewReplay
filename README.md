@@ -30,19 +30,19 @@
 
 **1. 面试复盘详情页 · 问答复盘（双栏音文联动 + 底部悬浮播放器）**
 
-![面试复盘详情页（问答复盘）](assets/preview-detail.jpg)
+![面试复盘详情页（问答复盘）](assets/preview-detail.webp)
 
 **2. 面试复盘详情页 · 智能摘要（宏观概览、核心议题与章节时间线）**
 
-![面试复盘详情页（智能摘要）](assets/preview-summary.jpg)
+![面试复盘详情页（智能摘要）](assets/preview-summary.webp)
 
 **3. 面试档案列表页（三场景色标、二级筛选与分页管理）**
 
-![面试档案列表页](assets/preview-list.jpg)
+![面试档案列表页](assets/preview-list.webp)
 
 **4. 三场景快捷建档与大文件分片直传弹窗**
 
-![三场景快捷新建面试弹窗](assets/preview-create.jpg)
+![三场景快捷新建面试弹窗](assets/preview-create.webp)
 
 > 本地可通过 `http://127.0.0.1:5173/?demo` 无需启动后端与中间件即可体验前端交互。
 
