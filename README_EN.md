@@ -3,6 +3,7 @@
 # InterviewReplay
 
 <p>
+  <a href="https://github.com/TomorrowlandD/InterviewReplay/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/TomorrowlandD/InterviewReplay/ci.yml?branch=main&label=CI&style=flat-square" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Java-21-ED8B00?style=flat-square" alt="Java 21" />
   <img src="https://img.shields.io/badge/Spring%20Boot-3.4.13-6DB33F?style=flat-square" alt="Spring Boot 3.4.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?style=flat-square" alt="Vue 3" />
@@ -20,11 +21,13 @@
 
 Turn hour-long interview recordings into personal archives that are **accurately replayable, manually editable, structurally organized, and exportable to Markdown in one click**.
 
-**[Live Demo](https://tomorrowlandd.github.io/demos/interview-replay/#/)** · Built-in mock data (UI in Chinese), no sign-up or API keys required
+✨ **[Live Demo](https://tomorrowlandd.github.io/demos/interview-replay/#/)** · Built-in mock data (UI in Chinese), no sign-up or API keys required
 
 </div>
 
 ---
+
+Designed for technical job interviews and graduate admissions interviews, InterviewReplay automatically runs audio transcoding, multi-speaker ASR with speaker diarization, and initial AI proofreading after upload, then pauses for human review. On the detail page, you can play back and refine the transcript with **bidirectional audio–transcript sync**, and trigger **Structured Q&A Extraction** and **Smart Summary Generation** independently or in parallel—combining micro-level Q&A refinement with macro-level navigation, both backed by **timestamp-anchored playback**, manual edit protection, and one-click Markdown export.
 
 ## Preview
 
@@ -48,15 +51,13 @@ Turn hour-long interview recordings into personal archives that are **accurately
 
 > You can also preview the frontend locally at `http://127.0.0.1:5173/?demo` without starting the backend or middleware.
 
-Designed for technical job interviews and graduate admissions interviews, InterviewReplay automatically runs audio transcoding, multi-speaker ASR with speaker diarization, and initial AI proofreading after upload, then pauses for human review. On the detail page, you can play back and refine the transcript with **bidirectional audio–transcript sync**, and trigger **Structured Q&A Extraction** and **Smart Summary Generation** independently or in parallel—combining micro-level Q&A refinement with macro-level navigation, both backed by **timestamp-anchored playback**, manual edit protection, and one-click Markdown export.
-
 ---
 
 ## Core Features & Engineering Design
 
 Long interview audio processing combines four classic engineering challenges: **large file uploads, long-running asynchronous workloads, cost-sensitive external AI APIs, and irreplaceable human-curated notes**. InterviewReplay addresses them across four layers:
 
-### 🎙️ Semi-Automated Structured Review Workflow
+### 📝 Semi-Automated Structured Review Workflow
 
 > **Structured Organization Over Subjective AI Scoring** — AI produces high-leverage drafts while keeping final editorial control and review assets in the user's hands.
 
@@ -66,7 +67,7 @@ Long interview audio processing combines four classic engineering challenges: **
 - **Human Asset Protection & Atomic Replacement** — AI proofreading never overwrites manually edited transcript segments (`MANUAL`). Re-running Q&A extraction or summary generation keeps existing results and notes readable, validates the new output, and swaps atomically—preserving existing work on failure and guarding manual edits with confirmation prompts and optimistic locking.
 - **Audio–Transcript Sync & One-Click Export** — Q&A items, summary chapters, and review cues anchor to transcript segment IDs (`seq_id`) and resolve precise millisecond timestamps for instant playback jump and transcript highlighting. Export summaries, personal notes, and Q&A items to Markdown in one click, or permanently delete an archive along with all associated private OSS objects.
 
-### 📤 Reliable Large-File Direct Upload
+### ☁️ Reliable Large-File Direct Upload
 
 > Bypass the application server by uploading large recordings directly to object storage with resumable sessions and per-part retries.
 
@@ -117,6 +118,8 @@ flowchart TB
         Uploader["Multipart Direct Uploader (Web Worker MD5)"]
     end
 
+    Nginx["Nginx Reverse Proxy (Static Assets & /api)"]
+
     subgraph Backend["Backend Service (Java 21 + Spring Boot 3)"]
         API["REST API & Ingress Rate Limiting"]
         Biz["Core Business Services<br/>(Archive / Upload Session / Transcript / Q&A / Summary / Export)"]
@@ -137,8 +140,9 @@ flowchart TB
         LLM["DeepSeek API"]
     end
 
-    UI --> API
-    Uploader --> API
+    UI --> Nginx
+    Uploader --> Nginx
+    Nginx --> API
     Uploader -. "Presigned Multipart Direct Upload" .-> OSS
     API --> Biz
     Biz --> MySQL

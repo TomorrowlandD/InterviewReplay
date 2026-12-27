@@ -3,6 +3,7 @@
 # InterviewReplay
 
 <p>
+  <a href="https://github.com/TomorrowlandD/InterviewReplay/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/TomorrowlandD/InterviewReplay/ci.yml?branch=main&label=CI&style=flat-square" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Java-21-ED8B00?style=flat-square" alt="Java 21" />
   <img src="https://img.shields.io/badge/Spring%20Boot-3.4.13-6DB33F?style=flat-square" alt="Spring Boot 3.4.13" />
   <img src="https://img.shields.io/badge/Vue-3-4FC08D?style=flat-square" alt="Vue 3" />
@@ -20,11 +21,13 @@
 
 将几十分钟的面试录音转化为**可精准回听、可人工校对、可结构化复盘、可一键导出 Markdown** 的个人面试档案。
 
-**[在线体验 Demo](https://tomorrowlandd.github.io/demos/interview-replay/#/)** · 内置演示数据，无需注册或配置 API Key
+✨ **[在线体验 Demo](https://tomorrowlandd.github.io/demos/interview-replay/#/)** · 内置演示数据，无需注册或配置 API Key
 
 </div>
 
 ---
+
+面向求职与推免面试场景，上传录音后，系统自动完成音频转码、多人语音转写与说话人分离、AI 初步校对，并停留在人工审阅态；用户可在详情页通过**音频 ↔ 逐字稿**双向联动回听并人工精校，随后按需**独立或并行**触发**结构化问答提取**与**智能摘要生成**——前者聚焦单题微观精修，后者提供整场宏观导航，共同支持**音文锚点精准回听**、人工修订保护与一键导出标准 Markdown 文档。
 
 ## 项目预览
 
@@ -46,15 +49,13 @@
 
 > 本地可通过 `http://127.0.0.1:5173/?demo` 无需启动后端与中间件即可体验前端交互。
 
-面向求职与推免面试场景，上传录音后，系统自动完成音频转码、多人语音转写与说话人分离、AI 初步校对，并停留在人工审阅态；用户可在详情页通过**音频 ↔ 逐字稿**双向联动回听并人工精校，随后按需**独立或并行**触发**结构化问答提取**与**智能摘要生成**——前者聚焦单题微观精修，后者提供整场宏观导航，共同支持**音文锚点精准回听**、人工修订保护与一键导出标准 Markdown 文档。
-
 ---
 
 ## 核心功能与工程设计
 
 面试长音频处理天然是**大文件上传、长耗时异步执行、外部 AI 调用成本敏感、人工复盘资产不可丢失**的典型场景。InterviewReplay 围绕这四个痛点设计了四层核心能力：
 
-### 🎙️ 半自动结构化复盘工作流
+### 📝 半自动结构化复盘工作流
 
 > 坚持「强信息整理，弱智能评价」，由 AI 产出高效初稿，把最终修订权与复盘资产留给用户。
 
@@ -64,7 +65,7 @@
 - **人工资产保护与原子替换** — LLM 纠错不覆盖人工修改过的逐字稿；重新提取问答或重新生成摘要期间旧结果与笔记保持可读，新结果校验通过后原子替换，失败时完好保留原有成果，人工修订内容受覆盖确认保护。
 - **音文联动与一键导出** — 问答条目、摘要章节及复习线索均基于段落锚点精准映射音频时间戳，点击即可跳转原声并高亮逐字稿；支持一键将智能摘要、个人笔记与结构化问答导出为 Markdown，并支持彻底清理关联文本与私有 OSS 对象。
 
-### 📤 大文件可靠直传链路
+### ☁️ 大文件可靠直传链路
 
 > 让大体积录音绕过应用服务器直传对象存储，弱网中断可续传、单片失败可重试。
 
@@ -115,6 +116,8 @@ flowchart TB
         Uploader["分片直传客户端 (Web Worker MD5)"]
     end
 
+    Nginx["Nginx 反向代理 (静态托管 / /api 反代)"]
+
     subgraph Backend["后端服务 (Java 21 + Spring Boot 3)"]
         API["REST API 与入口限流"]
         Biz["核心业务服务<br/>(档案 / 上传会话 / 逐字稿 / 问答 / 智能摘要 / 导出)"]
@@ -135,8 +138,9 @@ flowchart TB
         LLM["DeepSeek API"]
     end
 
-    UI --> API
-    Uploader --> API
+    UI --> Nginx
+    Uploader --> Nginx
+    Nginx --> API
     Uploader -. "分片预签名直传" .-> OSS
     API --> Biz
     Biz --> MySQL
